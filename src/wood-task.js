@@ -6,23 +6,49 @@ const LOG_NAME = /_(?:log|stem|hyphae|wood)$/
 const ADJACENT = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
 
 class WoodTask {
-  constructor (bot, safety, logger, config, inventory) {
+  constructor (bot, safety, logger, config, inventory, coordinator = null) {
     this.bot = bot
     this.safety = safety
     this.logger = logger
     this.config = config
     this.inventory = inventory
+    this.coordinator = coordinator
+    this.contractName = null
     this.targets = []
     this.lastRefresh = 0
   }
 
   findLogPositions () {
-    return this.bot.findBlocks({
+    const scanned = this.bot.findBlocks({
       point: this.bot.entity.position,
-      matching: block => LOG_NAME.test(block.name),
+      matching: block => LOG_NAME.test(block.name) &&
+        (!this.contractName || this.woodType(block.name) === this.woodType(this.contractName)),
       maxDistance: this.config.scanDistance,
       count: this.config.maxTargets
     })
+    const knownLogs = this.coordinator?.knownResources().filter(name => LOG_NAME.test(name)) || []
+    const positions = [...scanned, ...(this.coordinator?.knownPositions(knownLogs) || [])]
+    const unique = [...new Map(positions.map(position => [position.toString(), position])).values()]
+    let discovered = false
+    for (const position of unique) {
+      const block = this.bot.blockAt(position)
+      if (block && this.coordinator?.withinBoundary(position) &&
+          this.coordinator.discover(block.name, position)) discovered = true
+    }
+    if (discovered) this.coordinator.flush()
+    return unique.filter(position => {
+      const block = this.bot.blockAt(position)
+      return block && LOG_NAME.test(block.name) &&
+        (!this.contractName || this.woodType(block.name) === this.woodType(this.contractName)) &&
+        (!this.coordinator || (this.coordinator.withinBoundary(position) &&
+          this.coordinator.withinArea(position, this.bot.username) &&
+          !this.coordinator.isClaimedByOther(position, this.bot.username) &&
+          !this.coordinator.isFailed(position)))
+    })
+  }
+
+  woodType (name) {
+    return name.replace(/^stripped_/, '').replace(/_(?:log|stem|hyphae|wood)$/, '')
   }
 
   groupTrees (positions) {
@@ -76,6 +102,7 @@ class WoodTask {
   }
 
   async run () {
+    await this.replantPending()
     if (this.targets.length < 2 || Date.now() - this.lastRefresh > 30000) await this.refreshTargets()
     const tree = this.targets.shift()
     if (!tree) return false
@@ -88,8 +115,12 @@ class WoodTask {
     let collectedAny = false
     for (const block of logs) {
       if (this.safety.isBlacklisted(block.position)) continue
+      if (this.coordinator && !this.coordinator.claim(block.position, this.bot.username)) continue
       const current = this.bot.blockAt(block.position)
-      if (!this.safety.isSafeTarget(current)) continue
+      if (!this.safety.isSafeTarget(current)) {
+        this.coordinator?.release(block.position, this.bot.username)
+        continue
+      }
       this.safety.setTarget(current.position)
       const before = this.inventory.count(item => item.name === current.name)
       let collected = false
@@ -100,16 +131,38 @@ class WoodTask {
         this.logger.error(error, 'collect log')
       } finally {
         this.safety.setTarget(null)
+        this.coordinator?.release(block.position, this.bot.username)
       }
-      if (!collected) this.safety.blacklistTarget(current.position)
+      if (!collected) {
+        this.safety.blacklistTarget(current.position)
+        this.coordinator?.recordFailure(current.position)
+      }
       const after = this.inventory.count(item => item.name === current.name)
       if (collected) {
+        this.coordinator?.discover(current.name, current.position)
         collectedAny = true
         this.logger.record(1, Math.max(0, after - before))
       }
     }
-    if (collectedAny) await this.replant(location)
+    if (collectedAny) {
+      if (this.coordinator?.discover('replant_site', location)) this.coordinator.flush()
+      if (await this.replant(location)) this.coordinator?.forgetDiscovery('replant_site', location)
+    }
     return collectedAny
+  }
+
+  async replantPending () {
+    if (!this.coordinator || !this.inventory.items().some(item => item.name.endsWith('_sapling'))) return
+    const positions = this.coordinator.discoveriesFor('replant_site')
+      .map(key => key.match(/-?\d+(?:\.\d+)?/g)?.map(Number))
+      .filter(coordinates => coordinates?.length === 3)
+      .map(coordinates => new Vec3(...coordinates))
+      .filter(position => this.coordinator.withinBoundary(position) &&
+        this.coordinator.withinArea(position, this.bot.username) &&
+        position.distanceTo(this.bot.entity.position) <= this.config.scanDistance)
+    for (const position of positions.slice(0, 3)) {
+      if (await this.replant(position)) this.coordinator.forgetDiscovery('replant_site', position)
+    }
   }
 
   async replant (near) {
@@ -119,8 +172,11 @@ class WoodTask {
       maxDistance: 4,
       count: 12,
       matching: block => dirtNames.has(block.name) &&
+        (!this.coordinator || (this.coordinator.withinBoundary(block.position) &&
+          this.coordinator.withinArea(block.position, this.bot.username))) &&
         this.bot.blockAt(block.position.offset(0, 1, 0))?.boundingBox === 'empty'
     })
+    let planted = false
     for (const position of supports) {
       const sapling = this.inventory.items().find(item => item.name.endsWith('_sapling'))
       if (!sapling) return
@@ -128,12 +184,18 @@ class WoodTask {
       if (!support || this.bot.blockAt(position.offset(0, 1, 0))?.boundingBox !== 'empty') continue
       try {
         await this.bot.pathfinder.goto(new GoalNear(position.x, position.y, position.z, 3))
-        await this.bot.equip(sapling, 'hand')
-        await this.bot.placeBlock(support, new Vec3(0, 1, 0))
+        const plant = async () => {
+          await this.bot.equip(sapling, 'hand')
+          await this.bot.placeBlock(support, new Vec3(0, 1, 0))
+        }
+        if (this.inventory.withInventoryLock) await this.inventory.withInventoryLock(plant)
+        else await plant()
+        planted = true
       } catch (error) {
         this.logger.error(error, 'replant sapling')
       }
     }
+    return planted
   }
 }
 

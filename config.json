@@ -14,10 +14,59 @@
     "stone": 3
   },
   "baseChest": null,
-  "scanDistance": 48,
-  "maxTargets": 256,
+  "scanDistance": 64,
+  "maxTargets": 512,
   "maxStaircaseDepth": 8,
-  "explorationRadius": 128,
+  "explorationRadius": 500,
+  "home": null,
+  "homeRecallHealth": 4,
+  "homeRecallFood": 2,
+  "supplyChest": null,
+  "memoryFile": ".mc-bots-memory.json",
+  "contracts": {},
+  "ores": [
+    "coal_ore",
+    "deepslate_coal_ore",
+    "iron_ore",
+    "deepslate_iron_ore",
+    "copper_ore",
+    "deepslate_copper_ore",
+    "gold_ore",
+    "deepslate_gold_ore",
+    "diamond_ore",
+    "deepslate_diamond_ore",
+    "redstone_ore",
+    "deepslate_redstone_ore",
+    "lapis_ore",
+    "deepslate_lapis_ore",
+    "emerald_ore",
+    "deepslate_emerald_ore",
+    "nether_quartz_ore",
+    "ancient_debris"
+  ],
+  "coordination": {
+    "claimMs": 120000
+  },
+  "playerInteraction": {
+    "enabled": true,
+    "allowlist": [],
+    "range": 3.5,
+    "cooldownMs": 5000
+  },
+  "food": {
+    "reserve": 8,
+    "scanDistance": 24
+  },
+  "lighting": {
+    "enabled": true,
+    "lightThreshold": 7,
+    "torchReserve": 8
+  },
+  "dayNight": {
+    "nightFoodPriority": true,
+    "nightHostileRange": 24
+  },
+  "hostileRange": 16,
   "inventoryFullAt": 32,
   "foodThreshold": 14,
   "lowHealthThreshold": 8,
@@ -28,6 +77,7 @@
   },
   "reserve": {
     "food": 8,
-    "buildingBlocks": 16
+    "buildingBlocks": 16,
+    "saplings": 4
   }
 }

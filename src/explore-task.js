@@ -1,13 +1,18 @@
 const { Vec3 } = require('vec3')
 const { goals: { GoalNear } } = require('mineflayer-pathfinder')
 
+const MAX_VISITED_POSITIONS = 4096
+
 class ExploreTask {
-  constructor (bot, config, logger) {
+  constructor (bot, config, logger, coordinator = null, username = bot.username) {
     this.bot = bot
     this.config = config
     this.logger = logger
-    this.center = bot.entity.position.floored()
-    this.visited = new Set()
+    this.coordinator = coordinator
+    this.username = username
+    const origin = coordinator?.origin || bot.entity.position.floored()
+    this.center = new Vec3(origin.x, origin.y, origin.z)
+    this.visited = new Set(coordinator?.memory.data.explored.map(entry => entry.key) || [])
   }
 
   findSurface (x, z, aroundY) {
@@ -31,24 +36,42 @@ class ExploreTask {
     return null
   }
 
+  markVisited (position) {
+    const key = position.toString()
+    this.visited.delete(key)
+    this.visited.add(key)
+    while (this.visited.size > MAX_VISITED_POSITIONS) {
+      this.visited.delete(this.visited.values().next().value)
+    }
+  }
+
   async run () {
     const current = this.bot.entity.position.floored()
     const candidates = []
+    const revisits = []
     for (let attempt = 0; attempt < 8; attempt++) {
       const angle = Math.random() * Math.PI * 2
       const distance = 16 + Math.random() * 16
       const x = Math.floor(current.x + Math.cos(angle) * distance)
       const z = Math.floor(current.z + Math.sin(angle) * distance)
-      if (Math.hypot(x - this.center.x, z - this.center.z) > this.config.explorationRadius) continue
+      const candidate = new Vec3(x, current.y, z)
+      if (Math.hypot(x - this.center.x, z - this.center.z) > this.config.explorationRadius ||
+          (this.coordinator &&
+           (!this.coordinator.withinArea(candidate, this.username) ||
+            !this.coordinator.withinBoundary(candidate)))) continue
       const position = this.findSurface(x, z, current.y)
-      if (!position || this.visited.has(position.toString())) continue
-      candidates.push(position)
+      if (!position) continue
+      if (this.visited.has(position.toString()) ||
+          this.coordinator?.isExplored(position)) revisits.push(position)
+      else candidates.push(position)
     }
 
-    if (!candidates.length) return false
+    const options = candidates.length ? candidates : revisits
+    if (!options.length) return false
 
-    const destination = candidates[Math.floor(Math.random() * candidates.length)]
-    this.visited.add(destination.toString())
+    const destination = options[Math.floor(Math.random() * options.length)]
+    this.markVisited(destination)
+    this.coordinator?.recordExplored(destination)
     try {
       await this.bot.pathfinder.goto(new GoalNear(
         destination.x,

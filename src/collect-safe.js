@@ -39,7 +39,7 @@ async function collectSafeBlock (bot, target) {
 
   // Follow each local drop once; this avoids a second search/pathing pass over the area.
   for (const entity of drops) {
-    // A zero-range follow goal requires occupying the item's exact floored position.
+    // Stay close enough to collect the drop before moving on.
     if (entity.isValid) await bot.pathfinder.goto(new GoalFollow(entity, 1))
   }
   return true

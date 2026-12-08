@@ -3,27 +3,39 @@ const minecraftData = require('minecraft-data')
 const { pathfinder, Movements } = require('mineflayer-pathfinder')
 const toolPlugin = require('mineflayer-tool').plugin
 const { loadConfig } = require('./config')
+const { Coordinator } = require('./coordinator')
+const { DroppedItemTask } = require('./dropped-item-task')
 const { Logger } = require('./logger')
+const { MemoryStore } = require('./memory-store')
 const { Safety } = require('./safety')
 const { InventoryManager } = require('./inventory-manager')
 const { WoodTask } = require('./wood-task')
 const { StoneTask } = require('./stone-task')
 const { ExploreTask } = require('./explore-task')
+const { FoodTask } = require('./food-task')
+const { LightingTask } = require('./lighting-task')
+const { MobDefense } = require('./mob-defense')
+const { OreTask } = require('./ore-task')
 const { PlayerInteractor } = require('./player-interactor')
 const { StateMachine } = require('./state-machine')
+const { ThreatMonitor } = require('./threat-monitor')
 
 const config = loadConfig()
+const memory = new MemoryStore(config.memoryFile)
+const coordinator = new Coordinator(config.usernames, config, memory)
 
-function configureMovements (bot) {
+function configureMovements (bot, coordinator, username) {
   const movements = new Movements(bot)
   movements.allowParkour = false
-  movements.allow1by1towers = false
+  movements.allow1by1towers = true
   // Entity-follow free motion bypasses pathfinder's normal sprint selection.
   movements.allowFreeMotion = false
   movements.allowSprinting = true
   movements.canDig = true
-  // Keep digging available for blockers, but prefer a clear walking route.
-  movements.digCost = 4
+  movements.digCost = 1
+  for (const block of bot.registry.blocksArray) {
+    if (block.diggable) movements.blocksCantBreak.delete(block.id)
+  }
   movements.dontMineUnderFallingBlock = true
   movements.dontCreateFlow = true
   for (const name of ['lava', 'flowing_lava', 'water', 'flowing_water']) {
@@ -36,6 +48,11 @@ function configureMovements (bot) {
       movements.scafoldingBlocks.push(id)
     }
   }
+  const insideAssignedArea = block =>
+    coordinator.withinBoundary(block.position) && coordinator.withinArea(block.position, username)
+  movements.exclusionAreasStep.push(block => insideAssignedArea(block) ? 0 : 100)
+  movements.exclusionAreasBreak.push(block => insideAssignedArea(block) ? 0 : 100)
+  movements.exclusionAreasPlace.push(block => insideAssignedArea(block) ? 0 : 100)
   bot.pathfinder.setMovements(movements)
 }
 
@@ -58,35 +75,56 @@ function makeBot (username) {
     bot.loadPlugin(toolPlugin)
 
     let controller
+    let inventory
     let safety
     let logger
     let playerInteractor
+    const chatContext = {}
+    let chatHandlerAttached = false
     bot.on('login', () => {
       console.log(`[${username}] Connected to ${config.host}:${config.port}`)
     })
     bot.on('spawn', () => {
       reconnectDelay = config.reconnect.initialMs
+      controller?.stop()
+      logger?.stop()
+      safety?.stop()
+      playerInteractor?.stop()
       bot.data = minecraftData(bot.version)
-      configureMovements(bot)
-      if (!controller) {
-        logger = new Logger(bot)
-        safety = new Safety(bot, config, logger)
-        const inventory = new InventoryManager(bot, config, logger)
-        const wood = new WoodTask(bot, safety, logger, config, inventory)
-        const stone = new StoneTask(bot, safety, logger, config, inventory)
-        const explore = new ExploreTask(bot, config, logger)
-        controller = new StateMachine(bot, config, logger, safety, inventory, wood, stone, explore)
-        playerInteractor = new PlayerInteractor(bot, logger)
-        attachChat(bot, controller, inventory, username === config.usernames[0])
+      coordinator.register(username, bot.entity.position.floored())
+      configureMovements(bot, coordinator, username)
+      logger = new Logger(bot)
+      safety = new Safety(bot, config, logger, coordinator)
+      inventory = new InventoryManager(bot, config, logger)
+      const lighting = new LightingTask(bot, inventory, logger, config)
+      const wood = new WoodTask(bot, safety, logger, config, inventory, coordinator)
+      const stone = new StoneTask(bot, safety, logger, config, inventory, coordinator, username, lighting)
+      const explore = new ExploreTask(bot, config, logger, coordinator, username)
+      const food = new FoodTask(bot, safety, inventory, logger, config, coordinator)
+      const ore = new OreTask(bot, safety, inventory, logger, config, coordinator)
+      const droppedItems = new DroppedItemTask(bot, inventory, logger, coordinator)
+      const mobDefense = new MobDefense(bot, inventory, logger)
+      const threatMonitor = new ThreatMonitor(bot, config)
+      controller = new StateMachine(
+        bot, config, logger, safety, inventory, wood, stone, explore, mobDefense,
+        { food, ore, lighting, threatMonitor, droppedItems }
+      )
+      playerInteractor = new PlayerInteractor(bot, logger, config.playerInteraction)
+      chatContext.machine = controller
+      chatContext.inventory = inventory
+      if (!chatHandlerAttached) {
+        attachChat(bot, () => chatContext, username === config.usernames[0])
+        chatHandlerAttached = true
       }
-      controller.stoneTask.startY = null
-      controller.stoneTask.direction = null
       controller.start()
       console.log(`[${username}] Spawned; gathering controller running`)
     })
     bot.on('death', () => {
       console.warn(`[${username}] Died; waiting for respawn`)
       if (controller) controller.stop()
+      logger?.stop()
+      safety?.stop()
+      playerInteractor?.stop()
       setTimeout(() => {
         if (currentGeneration === generation && bot.health === 0) {
           try {
@@ -101,9 +139,11 @@ function makeBot (username) {
     bot.on('error', error => console.error(`[${username}] Connection error: ${error.message}`))
     bot.on('end', reason => {
       console.warn(`[${username}] Disconnected: ${String(reason || 'connection ended')}`)
+      controller?.stop()
       logger?.stop()
       safety?.stop()
       playerInteractor?.stop()
+      coordinator.disconnect(username)
       if (reconnectTimer) return
       const delay = reconnectDelay
       reconnectDelay = Math.min(reconnectDelay * 2, config.reconnect.maximumMs)
@@ -118,9 +158,11 @@ function makeBot (username) {
   connect()
 }
 
-function attachChat (bot, machine, inventory, shouldReply) {
+function attachChat (bot, getContext, shouldReply) {
   bot.on('chat', (username, message) => {
     if (username === bot.username || username.toLowerCase() !== config.owner.toLowerCase()) return
+    const { machine, inventory } = getContext()
+    if (!machine || !inventory) return
     const command = message.trim()
     if (command === '!start') {
       machine.start()
@@ -130,7 +172,8 @@ function attachChat (bot, machine, inventory, shouldReply) {
       if (shouldReply) bot.chat('Gathering stopped.')
     } else if (command === '!status') {
       if (shouldReply) {
-        bot.chat(`State: ${machine.state}; logs: ${inventory.logCount()}; cobblestone: ${inventory.cobbleCount()}; ratio: ${config.ratio.logs}:${config.ratio.stone}`)
+        const stats = machine.logger.snapshot()
+        bot.chat(`State: ${machine.state}; logs: ${inventory.logCount()}; cobblestone: ${inventory.cobbleCount()}; ratio: ${config.ratio.logs}:${config.ratio.stone}; blocks/min: ${stats.blocksPerMinute}; total: ${stats.totalBlocks} blocks/${stats.totalItems} items; uptime: ${stats.uptimeSeconds}s`)
       }
     } else if (command.startsWith('!ratio ')) {
       const match = command.match(/^!ratio\s+(\d+):(\d+)$/)
@@ -140,6 +183,28 @@ function attachChat (bot, machine, inventory, shouldReply) {
       }
       config.ratio = { logs: Number(match[1]), stone: Number(match[2]) }
       if (shouldReply) bot.chat(`Target ratio set to ${config.ratio.logs}:${config.ratio.stone}.`)
+    } else if (command === '!come') {
+      machine.follow(username, false)
+      if (shouldReply) bot.chat('Coming to you.')
+    } else if (command === '!follow') {
+      if (machine.followContinuously && machine.followTarget === username) {
+        machine.stopFollowing()
+        if (shouldReply) bot.chat('Follow mode stopped.')
+      } else {
+        machine.follow(username, true)
+        if (shouldReply) bot.chat('Follow mode enabled.')
+      }
+    } else if (command === '!home') {
+      machine.requestHome()
+      if (shouldReply) bot.chat(config.home ? 'Returning home.' : 'No home is configured.')
+    } else if (command.startsWith('!contract ')) {
+      const contract = command.match(/^!contract\s+([a-z0-9_]+)\s+(\d+)$/i)
+      if (!contract) {
+        if (shouldReply) bot.chat('Usage: !contract <resource> <quantity>')
+        return
+      }
+      config.contracts[contract[1].toLowerCase()] = Number(contract[2])
+      if (shouldReply) bot.chat(`Contract set: ${contract[1]} x${contract[2]}.`)
     }
   })
 }

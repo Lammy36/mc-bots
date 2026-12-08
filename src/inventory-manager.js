@@ -1,8 +1,4 @@
-const FOOD = new Set([
-  'bread', 'cooked_beef', 'cooked_chicken', 'cooked_porkchop', 'cooked_mutton',
-  'cooked_rabbit', 'baked_potato', 'apple', 'golden_apple', 'carrot',
-  'potato', 'beetroot', 'melon_slice', 'sweet_berries', 'glow_berries'
-])
+const { FOOD_ITEMS: FOOD } = require('./food-items')
 const LOG = /_(?:log|stem|hyphae|wood)$/
 const { Vec3 } = require('vec3')
 const { goals: { GoalNear } } = require('mineflayer-pathfinder')
@@ -13,6 +9,19 @@ class InventoryManager {
     this.config = config
     this.logger = logger
     this.craftingTablePosition = null
+    this.inventoryLockDepth = 0
+    this.nextRestockAttempt = 0
+  }
+
+  async withInventoryLock (operation) {
+    this.inventoryLockDepth++
+    this.bot.inventoryBusy = true
+    try {
+      return await operation()
+    } finally {
+      this.inventoryLockDepth--
+      if (this.inventoryLockDepth === 0) this.bot.inventoryBusy = false
+    }
   }
 
   items () {
@@ -40,6 +49,125 @@ class InventoryManager {
       (!tier || item.name.startsWith(`${tier}_`)))
   }
 
+  async ensureSword () {
+    return this.withInventoryLock(() => this.ensureSwordUnlocked())
+  }
+
+  async ensureSwordUnlocked () {
+    const swordPriority = ['netherite', 'diamond', 'iron', 'stone', 'golden', 'wooden']
+    const items = this.items()
+    let sword = items
+      .filter(item => item.name.endsWith('_sword'))
+      .sort((a, b) =>
+        swordPriority.findIndex(tier => a.name.startsWith(`${tier}_`)) -
+        swordPriority.findIndex(tier => b.name.startsWith(`${tier}_`)))[0]
+    const hasStoneOrBetterSword = items.some(item =>
+      swordPriority.slice(0, 4).some(tier => item.name === `${tier}_sword`))
+
+    if (!hasStoneOrBetterSword && this.cobbleCount() >= 2) {
+      sword = await this.craftSword('stone_sword') || sword
+    } else if (!sword) {
+      sword = await this.craftSword('wooden_sword')
+    }
+
+    if (!sword) return false
+    await this.bot.equip(sword, 'hand')
+    return true
+  }
+
+  async craftSword (name) {
+    if (this.count(item => item.name === 'stick') < 1) {
+      if (!await this.makePlanks(2) || !await this.craftOnce('stick')) return null
+    }
+    const table = await this.ensureTable()
+    if (!table || !await this.craftOnce(name, table)) return null
+    return this.items().find(item => item.name === name) || null
+  }
+
+  async ensureTorches (minimum) {
+    return this.withInventoryLock(() => this.ensureTorchesUnlocked(minimum))
+  }
+
+  async ensureTorchesUnlocked (minimum) {
+    while (this.count(item => item.name === 'torch') < minimum) {
+      if (this.count(item => item.name === 'stick') < 1) {
+        if (!await this.makePlanks(2) || !await this.craftOnce('stick')) return false
+      }
+      if (!this.items().some(item => item.name === 'coal' || item.name === 'charcoal')) return false
+      const before = this.count(item => item.name === 'torch')
+      if (!await this.craftOnce('torch') || this.count(item => item.name === 'torch') <= before) {
+        this.logger.error(new Error('Torch crafting made no inventory progress'), 'craft')
+        return false
+      }
+    }
+    return true
+  }
+
+  async restockIfNeeded () {
+    return this.withInventoryLock(() => this.restockIfNeededUnlocked())
+  }
+
+  async restockIfNeededUnlocked () {
+    if (!this.config.supplyChest) return false
+    const needs = []
+    const foodNeeded = Math.max(0, this.config.food.reserve - this.foodCount())
+    if (foodNeeded) needs.push({ test: item => FOOD.has(item.name), amount: foodNeeded })
+    const torchNeeded = Math.max(0,
+      this.config.lighting.torchReserve - this.count(item => item.name === 'torch'))
+    if (torchNeeded) needs.push({ test: item => item.name === 'torch', amount: torchNeeded })
+    const buildingBlocks = this.count(item =>
+      ['dirt', 'cobblestone', 'netherrack'].includes(item.name))
+    const buildingNeeded = Math.max(0, this.config.reserve.buildingBlocks - buildingBlocks)
+    if (buildingNeeded) {
+      needs.push({
+        test: item => ['dirt', 'cobblestone', 'netherrack'].includes(item.name),
+        amount: buildingNeeded
+      })
+    }
+    const saplings = this.count(item => item.name.endsWith('_sapling'))
+    if (saplings < this.config.reserve.saplings) {
+      needs.push({ test: item => item.name.endsWith('_sapling'), amount: this.config.reserve.saplings - saplings })
+    }
+    if (!this.hasTool('pickaxe')) {
+      needs.push({ test: item => item.name.endsWith('_pickaxe'), amount: 1 })
+    }
+    if (!this.hasTool('axe')) {
+      needs.push({ test: item => item.name.endsWith('_axe'), amount: 1 })
+    }
+    if (!this.hasTool('sword')) {
+      needs.push({ test: item => item.name.endsWith('_sword'), amount: 1 })
+    }
+    if (!needs.length) return false
+    if (Date.now() < this.nextRestockAttempt) return false
+    this.nextRestockAttempt = Date.now() + 30000
+
+    const position = new Vec3(...this.config.supplyChest)
+    await this.bot.pathfinder.goto(new GoalNear(position.x, position.y, position.z, 3))
+    const chest = this.bot.blockAt(position)
+    if (!chest || !/chest|barrel/.test(chest.name)) {
+      throw new Error(`Configured supplyChest is not a chest/barrel at ${position}`)
+    }
+    const container = await this.bot.openContainer(chest)
+    let moved = false
+    try {
+      for (const need of needs) {
+        let remaining = need.amount
+        for (const item of container.containerItems()) {
+          if (remaining <= 0) break
+          if (!need.test(item)) continue
+          const count = Math.min(remaining, item.count)
+          await container.withdraw(item.type, item.metadata, count)
+          remaining -= count
+          moved = true
+        }
+      }
+    } finally {
+      container.close()
+    }
+    if (moved) this.nextRestockAttempt = 0
+    return moved
+  }
+
   async craftOnce (name, table = null) {
     const itemData = this.bot.data.itemsByName[name]
     if (!itemData) return false
@@ -51,11 +179,29 @@ class InventoryManager {
 
   async makePlanks (minimum) {
     while (this.count(item => item.name.endsWith('_planks')) < minimum) {
-      const log = this.items().find(item => LOG.test(item.name))
-      if (!log) return false
-      const wood = log.name.replace(/_(?:log|stem)$/, '')
-      if (!await this.craftOnce(`${wood}_planks`)) {
-        this.logger.error(new Error(`No recipe to convert ${log.name} to planks`), 'craft')
+      const before = this.count(item => item.name.endsWith('_planks'))
+      const inputs = [...new Set(this.items()
+        .filter(item => LOG.test(item.name))
+        .map(item => item.name))]
+      if (!inputs.length) return false
+
+      let crafted = false
+      for (const input of inputs) {
+        const wood = input
+          .replace(/^stripped_/, '')
+          .replace(/_(?:log|stem|hyphae|wood)$/, '')
+        if (await this.craftOnce(`${wood}_planks`)) {
+          crafted = true
+          break
+        }
+      }
+      if (!crafted) {
+        this.logger.error(new Error(`No available wood has a plank recipe: ${inputs.join(', ')}`), 'craft')
+        return false
+      }
+
+      if (this.count(item => item.name.endsWith('_planks')) <= before) {
+        this.logger.error(new Error('Crafting planks made no progress in inventory'), 'craft')
         return false
       }
     }
@@ -113,6 +259,10 @@ class InventoryManager {
   }
 
   async ensureTools () {
+    return this.withInventoryLock(() => this.ensureToolsUnlocked())
+  }
+
+  async ensureToolsUnlocked () {
     const hasAnyPick = this.hasTool('pickaxe')
     if (!hasAnyPick && this.logCount() < 2) return false
 
@@ -175,6 +325,10 @@ class InventoryManager {
   }
 
   async eatIfNeeded () {
+    return this.withInventoryLock(() => this.eatIfNeededUnlocked())
+  }
+
+  async eatIfNeededUnlocked () {
     if (this.bot.food >= this.config.foodThreshold) return false
     const food = this.items().find(item => FOOD.has(item.name))
     if (!food) return false
@@ -184,6 +338,10 @@ class InventoryManager {
   }
 
   async depositIfNeeded () {
+    return this.withInventoryLock(() => this.depositIfNeededUnlocked())
+  }
+
+  async depositIfNeededUnlocked () {
     if (!this.config.baseChest || this.items().length < this.config.inventoryFullAt) return false
     const position = new Vec3(...this.config.baseChest)
     await this.bot.pathfinder.goto(new GoalNear(position.x, position.y, position.z, 3))
@@ -192,32 +350,49 @@ class InventoryManager {
       throw new Error(`Configured baseChest is not a chest/barrel at ${position}`)
     }
     const container = await this.bot.openContainer(chest)
+    let deposited = false
     try {
       let foodReserve = this.config.reserve.food
       let buildingReserve = this.config.reserve.buildingBlocks
+      let saplingReserve = this.config.reserve.saplings
+      let torchReserve = this.config.lighting?.torchReserve ?? 0
       for (const item of this.items()) {
-        const keepCount = this.keepCount(item, foodReserve, buildingReserve)
+        const keepCount = this.keepCount(item, foodReserve, buildingReserve, saplingReserve, torchReserve)
         if (FOOD.has(item.name)) foodReserve = Math.max(0, foodReserve - keepCount)
         if (['dirt', 'cobblestone', 'netherrack'].includes(item.name)) {
           buildingReserve = Math.max(0, buildingReserve - keepCount)
         }
+        if (item.name.endsWith('_sapling')) saplingReserve = Math.max(0, saplingReserve - keepCount)
+        if (item.name === 'torch') torchReserve = Math.max(0, torchReserve - keepCount)
         const depositCount = item.count - keepCount
-        if (depositCount > 0) await container.deposit(item.type, item.metadata, depositCount)
+        if (depositCount > 0) {
+          await container.deposit(item.type, item.metadata, depositCount)
+          deposited = true
+        }
       }
     } finally {
       container.close()
     }
-    return true
+    return deposited
   }
 
-  keepCount (item, foodReserve, buildingReserve) {
+  keepCount (
+    item,
+    foodReserve,
+    buildingReserve,
+    saplingReserve = this.config.reserve.saplings,
+    torchReserve = this.config.lighting?.torchReserve ?? 0
+  ) {
     if (FOOD.has(item.name)) return Math.min(item.count, foodReserve)
+    if (item.name.endsWith('_sapling')) return Math.min(item.count, saplingReserve)
+    if (item.name === 'torch') return Math.min(item.count, torchReserve)
     if (['dirt', 'cobblestone', 'netherrack'].includes(item.name)) {
       return Math.min(item.count, buildingReserve)
     }
     if (LOG.test(item.name) || item.name.endsWith('_planks') || item.name === 'stick') return 0
     if (item.name.includes('pickaxe') || item.name.endsWith('_axe') ||
-        item.name.endsWith('_shovel') || item.name === 'crafting_table') return item.count
+        item.name.endsWith('_shovel') || item.name.endsWith('_sword') ||
+        item.name === 'crafting_table') return item.count
     return 0
   }
 }

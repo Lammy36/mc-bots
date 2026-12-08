@@ -4,7 +4,8 @@
   "description": "Mineflayer bot for gathering wood and cobblestone",
   "main": "src/index.js",
   "scripts": {
-    "start": "node src/index.js"
+    "start": "node src/index.js",
+    "test": "node --test"
   },
   "dependencies": {
     "minecraft-data": "^3.119.0",

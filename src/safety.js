@@ -1,16 +1,18 @@
 const { Vec3 } = require('vec3')
 const { goals: { GoalNear } } = require('mineflayer-pathfinder')
 
+const MAX_BLACKLIST_ENTRIES = 4096
 const OFFSETS = [
   new Vec3(0, 0, 0), new Vec3(0, 1, 0), new Vec3(0, -1, 0),
   new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 0, 1), new Vec3(0, 0, -1)
 ]
 
 class Safety {
-  constructor (bot, config, logger) {
+  constructor (bot, config, logger, coordinator = null) {
     this.bot = bot
     this.config = config
     this.logger = logger
+    this.coordinator = coordinator
     this.blacklist = new Map()
     this.activeTarget = null
     this.lastPosition = null
@@ -52,6 +54,7 @@ class Safety {
   }
 
   isBlacklisted (position) {
+    if (this.coordinator?.isFailed(position)) return true
     const key = position.toString()
     const until = this.blacklist.get(key)
     if (!until) return false
@@ -63,7 +66,14 @@ class Safety {
   }
 
   blacklistTarget (position) {
-    if (position) this.blacklist.set(position.toString(), Date.now() + 120000)
+    if (!position) return
+    this.coordinator?.recordFailure(position)
+    const key = position.toString()
+    this.blacklist.delete(key)
+    this.blacklist.set(key, Date.now() + 120000)
+    while (this.blacklist.size > MAX_BLACKLIST_ENTRIES) {
+      this.blacklist.delete(this.blacklist.keys().next().value)
+    }
   }
 
   checkStuck () {
