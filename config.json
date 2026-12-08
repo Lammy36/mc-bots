@@ -1,0 +1,33 @@
+{
+  "host": "join.wrd.kr",
+  "port": 25308,
+  "version": false,
+  "usernames": [
+    "tuanbel",
+    "phongbel",
+    "dat09"
+  ],
+  "auth": "offline",
+  "owner": "YourMinecraftUsername",
+  "ratio": {
+    "logs": 2,
+    "stone": 3
+  },
+  "baseChest": null,
+  "scanDistance": 48,
+  "maxTargets": 256,
+  "maxStaircaseDepth": 8,
+  "explorationRadius": 128,
+  "inventoryFullAt": 32,
+  "foodThreshold": 14,
+  "lowHealthThreshold": 8,
+  "stuckSeconds": 8,
+  "reconnect": {
+    "initialMs": 3000,
+    "maximumMs": 60000
+  },
+  "reserve": {
+    "food": 8,
+    "buildingBlocks": 16
+  }
+}
