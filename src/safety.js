@@ -1,5 +1,6 @@
 const { Vec3 } = require('vec3')
 const { goals: { GoalNear } } = require('mineflayer-pathfinder')
+const { withSpecialNavigation } = require('./navigation')
 
 const MAX_BLACKLIST_ENTRIES = 4096
 const OFFSETS = [
@@ -128,7 +129,10 @@ class Safety {
       const destination = safe.filter(position => position.distanceTo(origin) > 2)
         .sort((a, b) => a.distanceTo(origin) - b.distanceTo(origin))[0]
       if (destination) {
-        await this.bot.pathfinder.goto(new GoalNear(destination.x, destination.y, destination.z, 1))
+        await withSpecialNavigation(
+          this.bot,
+          () => this.bot.pathfinder.goto(new GoalNear(destination.x, destination.y, destination.z, 1))
+        )
       }
     } catch (error) {
       this.logger.error(error, 'health recovery')

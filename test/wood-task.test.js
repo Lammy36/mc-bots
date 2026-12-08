@@ -37,3 +37,30 @@ test('reports no work and skips replanting when every tree log is unreachable', 
   assert.equal(await task.run(), false)
   assert.equal(searches, 1)
 })
+
+test('limits sapling planting to the configured per-tree quantity', async () => {
+  const supportPositions = [new Vec3(0, 0, 0), new Vec3(1, 0, 0), new Vec3(2, 0, 0)]
+  const bot = {
+    username: 'bot',
+    entity: { position: new Vec3(0, 1, 0) },
+    findBlocks: () => supportPositions,
+    blockAt: position => {
+      if (position.y === 0) return { name: 'dirt', type: 1, position }
+      return { name: 'air', boundingBox: 'empty', position }
+    },
+    pathfinder: { goto: async () => {} },
+    equip: async () => {},
+    placeBlock: async () => { bot.plants++ },
+    plants: 0
+  }
+  const inventory = {
+    items: () => [{ name: 'oak_sapling', count: 8 }],
+    withInventoryLock: operation => operation()
+  }
+  const task = new WoodTask(bot, {}, { error: assert.fail }, {
+    treeRegeneration: { plantPerTree: 1 }
+  }, inventory)
+
+  assert.equal(await task.replant(new Vec3(0, 0, 0)), true)
+  assert.equal(bot.plants, 1)
+})

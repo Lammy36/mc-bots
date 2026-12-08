@@ -29,3 +29,11 @@ test('does not mine or advance beyond the coordinated mining boundary', async ()
   assert.equal(await task.run(), false)
   assert.equal(cleared, false)
 })
+
+test('only mines whitelisted tunnel stone and protects container/farm blocks', () => {
+  const task = new StoneTask({}, {}, {}, {}, {})
+  assert.equal(task.isMineableTunnelBlock({ name: 'stone' }), true)
+  for (const name of ['barrel', 'trapped_chest', 'shulker_box', 'farmland', 'wheat', 'diamond_ore', 'oak_log']) {
+    assert.equal(task.isMineableTunnelBlock({ name }), false, name)
+  }
+})

@@ -110,6 +110,51 @@ test('does not report a deposit when inventory contains only reserved tools', as
   assert.equal(bot.inventoryBusy, false)
 })
 
+test('serializes inventory operations and permits nested operations without deadlock', async () => {
+  const bot = { inventory: { items: () => [] } }
+  const inventory = new InventoryManager(bot, {}, {})
+  const order = []
+  let releaseFirst
+  const firstWait = new Promise(resolve => { releaseFirst = resolve })
+  const first = inventory.withInventoryLock(async () => {
+    order.push('first-start')
+    await firstWait
+    await inventory.withInventoryLock(async () => { order.push('nested') })
+    order.push('first-end')
+  })
+  const second = inventory.withInventoryLock(async () => { order.push('second') })
+
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(order, ['first-start'])
+  assert.equal(bot.inventoryBusy, true)
+  releaseFirst()
+  await Promise.all([first, second])
+
+  assert.deepEqual(order, ['first-start', 'nested', 'first-end', 'second'])
+  assert.equal(bot.inventoryBusy, false)
+})
+
+test('does not let async work spawned inside a finished lock bypass later transactions', async () => {
+  const inventory = new InventoryManager({ inventory: { items: () => [] } }, {}, {})
+  let background
+  let releaseHolder
+  let ranInBackground = false
+  await inventory.withInventoryLock(() => {
+    setImmediate(() => {
+      background = inventory.withInventoryLock(() => { ranInBackground = true })
+    })
+  })
+
+  const holder = inventory.withInventoryLock(async () => {
+    await new Promise(resolve => { releaseHolder = resolve })
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(ranInBackground, false)
+  releaseHolder()
+  await Promise.all([holder, background])
+  assert.equal(ranInBackground, true)
+})
+
 test('crafts and equips a stone sword when cobblestone is available', async () => {
   const items = [
     { name: 'cobblestone', count: 2 },

@@ -1,5 +1,6 @@
 const fs = require('node:fs')
 const path = require('node:path')
+const { resolveContract } = require('./contracts')
 
 const DEFAULTS = {
   scanDistance: 64,
@@ -24,18 +25,42 @@ const DEFAULTS = {
   ],
   memoryFile: '.mc-bots-memory.json',
   coordination: { claimMs: 120000 },
-  playerInteraction: { enabled: true, allowlist: [], range: 3.5, cooldownMs: 5000 },
+  playerInteraction: { enabled: false, allowlist: [], range: 3.5, cooldownMs: 5000 },
+  followTimeoutMs: 120000,
+  treeRegeneration: { plantPerTree: 1 },
+  pathfinding: {
+    breakableBlocks: [
+      'oak_leaves', 'spruce_leaves', 'birch_leaves', 'jungle_leaves',
+      'acacia_leaves', 'dark_oak_leaves', 'mangrove_leaves', 'cherry_leaves',
+      'pale_oak_leaves', 'azalea_leaves', 'flowering_azalea_leaves',
+      'short_grass', 'grass', 'tall_grass',
+      'fern', 'large_fern', 'dead_bush', 'vine', 'glow_lichen', 'snow',
+      'dandelion', 'poppy', 'blue_orchid', 'allium', 'azure_bluet',
+      'red_tulip', 'orange_tulip', 'white_tulip', 'pink_tulip',
+      'oxeye_daisy', 'cornflower', 'lily_of_the_valley', 'sunflower',
+      'lilac', 'rose_bush', 'peony', 'torchflower', 'pitcher_plant'
+    ]
+  },
   food: { reserve: 8, scanDistance: 24 },
   lighting: { enabled: true, lightThreshold: 7, torchReserve: 8 },
   dayNight: { nightFoodPriority: true, nightHostileRange: 24 },
   hostileRange: 16,
   homeRecallHealth: 4,
-  homeRecallFood: 2
+  homeRecallFood: 2,
+  worldId: null,
+  reconnect: { initialMs: 3000, maximumMs: 60000 },
+  homeRecallRetryMs: 30000,
+  supplyRetryMs: 30000,
+  chestRetryMs: 30000,
+  survivalRetryMs: 5000
 }
 
 function mergeDefaults (config) {
   const merged = { ...DEFAULTS, ...config }
-  for (const key of ['reserve', 'coordination', 'playerInteraction', 'food', 'lighting', 'dayNight']) {
+  for (const key of [
+    'reserve', 'coordination', 'playerInteraction', 'food', 'lighting',
+    'dayNight', 'treeRegeneration', 'pathfinding', 'reconnect'
+  ]) {
     merged[key] = { ...DEFAULTS[key], ...(config[key] || {}) }
   }
   return merged
@@ -69,6 +94,11 @@ function loadConfig () {
       throw new Error(`config.json "${key}" must be positive`)
     }
   }
+  if (!Number.isSafeInteger(config.maxTargets) || !Number.isSafeInteger(config.inventoryFullAt) ||
+      !Number.isInteger(config.maxStaircaseDepth) || !Number.isInteger(config.foodThreshold) ||
+      config.foodThreshold > 20 || config.lowHealthThreshold > 20) {
+    throw new Error('config.json maxTargets, inventoryFullAt, staircase depth, or survival thresholds are invalid')
+  }
   if (!Number.isFinite(config.homeRecallHealth) || config.homeRecallHealth < 0 ||
       config.homeRecallHealth > 20) {
     throw new Error('config.json "homeRecallHealth" must be between 0 and 20')
@@ -84,13 +114,22 @@ function loadConfig () {
       throw new Error(`config.json "${key}" must be null or [x, y, z]`)
     }
   }
-  if (!Array.isArray(config.ores) || config.ores.some(name => typeof name !== 'string')) {
+  if (!Array.isArray(config.ores) || config.ores.some(name =>
+    typeof name !== 'string' || name.trim() === '') ||
+      new Set(config.ores).size !== config.ores.length) {
     throw new Error('config.json "ores" must be an array of block names')
   }
   if (!config.contracts || typeof config.contracts !== 'object' || Array.isArray(config.contracts) ||
       Object.entries(config.contracts).some(([name, count]) =>
-        !name || !Number.isInteger(count) || count < 0)) {
+        !name || !Number.isSafeInteger(count) || count < 0)) {
     throw new Error('config.json "contracts" must map resource names to non-negative integer targets')
+  }
+  for (const [name, target] of Object.entries(config.contracts)) {
+    if (target > 0 && !resolveContract(name, config.ores)) {
+      throw new Error(
+        `config.json contracts.${name} has no supported gathering strategy; ingot contracts require unsupported smelting`
+      )
+    }
   }
   if (typeof config.memoryFile !== 'string' || !config.memoryFile.trim()) {
     throw new Error('config.json "memoryFile" must be a non-empty path')
@@ -105,6 +144,21 @@ function loadConfig () {
       !Number.isInteger(config.playerInteraction.cooldownMs) || config.playerInteraction.cooldownMs < 0) {
     throw new Error('config.json playerInteraction settings are invalid')
   }
+  if (!Number.isInteger(config.followTimeoutMs) || config.followTimeoutMs <= 0 ||
+      !Number.isInteger(config.treeRegeneration.plantPerTree) ||
+      config.treeRegeneration.plantPerTree <= 0 ||
+      !Array.isArray(config.pathfinding.breakableBlocks) ||
+      config.pathfinding.breakableBlocks.some(name => typeof name !== 'string' || !name)) {
+    throw new Error('config.json followTimeoutMs, treeRegeneration, or pathfinding settings are invalid')
+  }
+  if (config.worldId !== null && (typeof config.worldId !== 'string' || !config.worldId.trim())) {
+    throw new Error('config.json "worldId" must be null or a non-empty string')
+  }
+  for (const key of ['homeRecallRetryMs', 'supplyRetryMs', 'chestRetryMs', 'survivalRetryMs']) {
+    if (!Number.isInteger(config[key]) || config[key] <= 0) {
+      throw new Error(`config.json "${key}" must be a positive integer`)
+    }
+  }
   if (!Number.isInteger(config.food.reserve) || config.food.reserve < 0 ||
       !Number.isFinite(config.food.scanDistance) || config.food.scanDistance <= 0 ||
       !Number.isInteger(config.lighting.lightThreshold) || config.lighting.lightThreshold < 0 ||
@@ -114,7 +168,7 @@ function loadConfig () {
       typeof config.dayNight.nightFoodPriority !== 'boolean') {
     throw new Error('config.json food, lighting, or dayNight settings are invalid')
   }
-  if (!config.reconnect || !Number.isInteger(config.reconnect.initialMs) ||
+  if (!Number.isInteger(config.reconnect.initialMs) ||
       !Number.isInteger(config.reconnect.maximumMs) || config.reconnect.initialMs <= 0 ||
       config.reconnect.maximumMs < config.reconnect.initialMs) {
     throw new Error('config.json reconnect.initialMs/maximumMs are invalid')

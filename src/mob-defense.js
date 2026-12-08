@@ -1,5 +1,6 @@
 const { Vec3 } = require('vec3')
 const { goals: { GoalFollow, GoalNear } } = require('mineflayer-pathfinder')
+const { withSpecialNavigation } = require('./navigation')
 
 const HOSTILE_RANGE = 16
 const ATTACK_RANGE = 3.5
@@ -78,12 +79,12 @@ class MobDefense {
     }
 
     try {
-      await this.bot.pathfinder.goto(new GoalNear(
-        destination.x,
-        destination.y,
-        destination.z,
-        1
-      ))
+      await withSpecialNavigation(this.bot, () => this.bot.pathfinder.goto(new GoalNear(
+          destination.x,
+          destination.y,
+          destination.z,
+          1
+        )))
     } catch (error) {
       this.logger.error(error, 'flee hostile mob')
       await wait(ATTACK_COOLDOWN_MS)
@@ -91,6 +92,12 @@ class MobDefense {
   }
 
   async run (target) {
+    return this.inventory.withInventoryLock
+      ? this.inventory.withInventoryLock(() => this.runUnlocked(target))
+      : this.runUnlocked(target)
+  }
+
+  async runUnlocked (target) {
     if (!target || !this.bot.entity) return false
     if (!await this.inventory.ensureSword()) {
       if (this.isPresent(target)) await this.flee(target)

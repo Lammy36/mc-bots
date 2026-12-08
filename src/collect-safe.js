@@ -2,7 +2,14 @@ const { goals: { GoalFollow, GoalGetToBlock } } = require('mineflayer-pathfinder
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
 
-async function collectSafeBlock (bot, target) {
+async function collectSafeBlock (bot, target, inventory = null) {
+  if (inventory?.withInventoryLock) {
+    return inventory.withInventoryLock(() => collectSafeBlockUnlocked(bot, target))
+  }
+  return collectSafeBlockUnlocked(bot, target)
+}
+
+async function collectSafeBlockUnlocked (bot, target) {
   // Get directly beside the target so the Mineflayer reach check cannot accept a
   // merely visible-but-too-distant block.
   await bot.pathfinder.goto(new GoalGetToBlock(

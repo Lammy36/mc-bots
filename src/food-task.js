@@ -2,6 +2,12 @@ const { goals: { GoalFollow, GoalGetToBlock } } = require('mineflayer-pathfinder
 const { collectSafeBlock } = require('./collect-safe')
 const { FOOD_ITEMS } = require('./food-items')
 const { Vec3 } = require('vec3')
+const { captureTaskVersion, isTaskCancelled } = require('./task-cancellation')
+const {
+  resolveContract,
+  inventorySnapshot,
+  recordInventoryDelta
+} = require('./contracts')
 
 const CROPS = new Map([
   ['wheat', 7],
@@ -39,21 +45,7 @@ class FoodTask {
 
   foodItemMatches (name) {
     if (!this.contractName) return true
-    const outputs = {
-      melon: 'melon_slice',
-      melon_slice: 'melon_slice',
-      sweet_berry_bush: 'sweet_berries',
-      sweet_berries: 'sweet_berries',
-      cave_vines: 'glow_berries',
-      glow_berries: 'glow_berries',
-      carrots: 'carrot',
-      carrot: 'carrot',
-      potatoes: 'potato',
-      potato: 'potato',
-      beetroots: 'beetroot',
-      beetroot: 'beetroot'
-    }
-    return (outputs[this.contractName] || this.contractName) === name
+    return resolveContract(this.contractName, this.config.ores)?.output === name
   }
 
   mature (block) {
@@ -71,7 +63,8 @@ class FoodTask {
       maxDistance: this.config.food.scanDistance,
       count: 64
     })
-    const known = this.coordinator?.knownPositions(FOOD_BLOCKS) || []
+    const knownBlocks = FOOD_BLOCKS.filter(name => this.foodBlockMatches(name))
+    const known = this.coordinator?.knownPositions(knownBlocks) || []
     const blocks = [...new Map([...positions, ...known]
       .map(position => [position.toString(), this.bot.blockAt(position)])
       .filter(([, block]) => block)).values()]
@@ -105,26 +98,28 @@ class FoodTask {
   }
 
   async run () {
+    const taskVersion = captureTaskVersion(this.bot)
     for (const entity of this.droppedFood()) {
       const itemName = entity.getDroppedItem().name
       if (this.coordinator && !this.coordinator.claim(entity.position, this.bot.username)) continue
       const beforeFood = this.inventory.foodCount()
-      const beforeContractOutput = this.contractName
-        ? this.contractOutput(this.contractName)
-        : null
-      const beforeContractCount = beforeContractOutput
-        ? this.inventory.count(item => item.name === beforeContractOutput)
-        : 0
+      const beforeItems = inventorySnapshot(this.inventory.items())
       try {
         await this.bot.pathfinder.goto(new GoalFollow(entity, 1.5))
         await wait(400)
       } catch (error) {
+        if (isTaskCancelled(this.bot, taskVersion, error)) return false
         this.logger.error(error, 'collect dropped food')
       } finally {
         if (this.coordinator) this.coordinator.release(entity.position, this.bot.username)
       }
       if (this.inventory.foodCount() > beforeFood) {
         this.logger.record(0, this.inventory.foodCount() - beforeFood)
+        recordInventoryDelta(
+          this.coordinator,
+          beforeItems,
+          inventorySnapshot(this.inventory.items())
+        )
         if (this.coordinator?.discover(itemName, entity.position)) {
           this.coordinator.flush()
         }
@@ -136,7 +131,7 @@ class FoodTask {
     if (!crop) return false
     if (this.coordinator && !this.coordinator.claim(crop.position, this.bot.username)) return false
     const beforeFood = this.inventory.foodCount()
-    const beforeItems = this.inventory.items().reduce((sum, item) => sum + item.count, 0)
+    const beforeItems = inventorySnapshot(this.inventory.items())
     const beforeContractOutput = this.contractName
       ? this.contractOutput(this.contractName)
       : null
@@ -173,9 +168,10 @@ class FoodTask {
         if (!activated) return false
         await wait(400)
       } else {
-        await collectSafeBlock(this.bot, crop)
+        await collectSafeBlock(this.bot, crop, this.inventory)
       }
     } catch (error) {
+      if (isTaskCancelled(this.bot, taskVersion, error)) return false
       this.logger.error(error, 'harvest food')
       this.coordinator?.recordFailure(crop.position)
       return false
@@ -183,8 +179,11 @@ class FoodTask {
       if (this.coordinator) this.coordinator.release(crop.position, this.bot.username)
     }
     let gained = this.inventory.foodCount() - beforeFood
-    const afterItems = this.inventory.items().reduce((sum, item) => sum + item.count, 0)
-    gained = Math.max(gained, afterItems - beforeItems)
+    const afterItems = inventorySnapshot(this.inventory.items())
+    const itemGain = [...afterItems].reduce((sum, [name, count]) =>
+      sum + Math.max(0, count - (beforeItems.get(name) || 0)), 0)
+    gained = Math.max(gained, itemGain)
+    recordInventoryDelta(this.coordinator, beforeItems, afterItems)
     if (beforeContractOutput) {
       const afterContract = this.inventory.count(item => item.name === beforeContractOutput)
       const contractGained = afterContract - beforeContractCount
@@ -199,15 +198,7 @@ class FoodTask {
   }
 
   contractOutput (contractName) {
-    return {
-      melon_slice: 'melon_slice',
-      sweet_berries: 'sweet_berries',
-      glow_berries: 'glow_berries',
-      carrot: 'carrot',
-      potato: 'potato',
-      beetroot: 'beetroot',
-      wheat: 'wheat'
-    }[contractName] || contractName
+    return resolveContract(contractName, this.config.ores)?.output || contractName
   }
 
   async replantCrop (crop) {
@@ -231,9 +222,14 @@ class FoodTask {
         crop.position.y,
         crop.position.z
       ))
+      const currentSupport = this.bot.blockAt(support.position)
+      const currentSpace = this.bot.blockAt(crop.position)
+      if (currentSupport?.type !== support.type || currentSpace?.boundingBox !== 'empty') return false
+      const currentSeed = this.inventory.items().find(item => item.name === seedName)
+      if (!currentSeed) return false
       const plant = async () => {
-        await this.bot.equip(seed, 'hand')
-        await this.bot.placeBlock(support, new Vec3(0, 1, 0))
+        await this.bot.equip(currentSeed, 'hand')
+        await this.bot.placeBlock(currentSupport, new Vec3(0, 1, 0))
       }
       if (this.inventory.withInventoryLock) await this.inventory.withInventoryLock(plant)
       else await plant()

@@ -35,7 +35,9 @@ test('right-clicks a visible player and applies the per-player cooldown', async 
     assert.equal(entity, target)
     activations++
   }
-  const interactor = new PlayerInteractor(bot, { error: assert.fail })
+  const interactor = new PlayerInteractor(bot, { error: assert.fail }, {
+    enabled: true, allowlist: [], range: 3.5, cooldownMs: 5000
+  })
   t.after(() => interactor.stop())
 
   await interactor.interact()
@@ -55,7 +57,9 @@ test('does not activate a player blocked from the cursor', async t => {
   bot.players.alex = { username: 'alex', entity: target }
   let activations = 0
   bot.activateEntity = async () => { activations++ }
-  const interactor = new PlayerInteractor(bot, { error: assert.fail })
+  const interactor = new PlayerInteractor(bot, { error: assert.fail }, {
+    enabled: true, allowlist: [], range: 3.5, cooldownMs: 5000
+  })
   t.after(() => interactor.stop())
 
   await interactor.interact()
@@ -84,7 +88,9 @@ test('activates with an empty hotbar slot and restores the selected slot', async
     assert.equal(bot.heldItem, null)
     activations++
   }
-  const interactor = new PlayerInteractor(bot, { error: assert.fail })
+  const interactor = new PlayerInteractor(bot, { error: assert.fail }, {
+    enabled: true, allowlist: [], range: 3.5, cooldownMs: 5000
+  })
   t.after(() => interactor.stop())
 
   await interactor.interact()
@@ -108,7 +114,9 @@ test('does not activate when the hotbar has no empty slot', async t => {
   bot.players.alex = { username: 'alex', entity: target }
   let activations = 0
   bot.activateEntity = async () => { activations++ }
-  const interactor = new PlayerInteractor(bot, { error: assert.fail })
+  const interactor = new PlayerInteractor(bot, { error: assert.fail }, {
+    enabled: true, allowlist: [], range: 3.5, cooldownMs: 5000
+  })
   t.after(() => interactor.stop())
 
   await interactor.interact()
@@ -153,7 +161,9 @@ test('does not interact while an inventory transaction is active', async t => {
   bot.players.alex = { username: 'alex', entity: target }
   let activations = 0
   bot.activateEntity = async () => { activations++ }
-  const interactor = new PlayerInteractor(bot, { error: assert.fail })
+  const interactor = new PlayerInteractor(bot, { error: assert.fail }, {
+    enabled: true, allowlist: [], range: 3.5, cooldownMs: 5000
+  })
   t.after(() => interactor.stop())
 
   await interactor.interact()

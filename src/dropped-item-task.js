@@ -1,5 +1,6 @@
 const { goals: { GoalFollow } } = require('mineflayer-pathfinder')
 const { FOOD_ITEMS } = require('./food-items')
+const { inventorySnapshot, recordInventoryDelta } = require('./contracts')
 
 const USEFUL_ITEMS = /(?:_log|_stem|_hyphae|_wood|_planks|_sapling|_ore|_pickaxe|_axe|_sword|_shovel|_ingot|_raw|_torch|cobblestone|coal|charcoal|stick)/
 const EXTRA_USEFUL_ITEMS = new Set([
@@ -37,13 +38,16 @@ class DroppedItemTask {
     if (!target) return false
     const position = target.entity.position
     if (this.coordinator && !this.coordinator.claim(position, this.bot.username)) return false
-    const before = this.inventory.items().reduce((sum, item) => sum + item.count, 0)
+    const before = inventorySnapshot(this.inventory.items())
     try {
       await this.bot.pathfinder.goto(new GoalFollow(target.entity, 1.5))
       await wait(400)
-      const after = this.inventory.items().reduce((sum, item) => sum + item.count, 0)
-      if (after > before) {
-        this.logger.record(0, after - before)
+      const after = inventorySnapshot(this.inventory.items())
+      const gained = [...after].reduce((sum, [name, count]) =>
+        sum + Math.max(0, count - (before.get(name) || 0)), 0)
+      if (gained > 0) {
+        this.logger.record(0, gained)
+        recordInventoryDelta(this.coordinator, before, after)
         if (this.coordinator?.discover(target.item.name, position)) this.coordinator.flush()
         return true
       }

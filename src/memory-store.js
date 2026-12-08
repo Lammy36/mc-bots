@@ -1,12 +1,26 @@
 const fs = require('node:fs')
 const path = require('node:path')
+const crypto = require('node:crypto')
 
 const MAX_RECORDS = 10000
+
+function scopedMemoryFile (file, scope) {
+  const suffix = crypto.createHash('sha256').update(String(scope)).digest('hex').slice(0, 16)
+  return `${path.resolve(file)}.${suffix}.json`
+}
 
 class MemoryStore {
   constructor (file) {
     this.file = path.resolve(file)
-    this.data = { version: 1, origin: null, explored: [], failed: [], discoveries: [] }
+    this.data = {
+      version: 2,
+      origin: null,
+      explored: [],
+      failed: [],
+      discoveries: [],
+      contractProgress: {},
+      contractBaselines: {}
+    }
     this.load()
   }
 
@@ -25,8 +39,17 @@ class MemoryStore {
     } catch (error) {
       throw new Error(`Unsupported or invalid memory file: ${this.file}: ${error.message}`)
     }
-    if (saved.version !== 1 || !Array.isArray(saved.explored) ||
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved) ||
+        ![1, 2].includes(saved.version) || !Array.isArray(saved.explored) ||
         !Array.isArray(saved.failed) || !Array.isArray(saved.discoveries) ||
+        (saved.version === 2 &&
+          (!saved.contractProgress || typeof saved.contractProgress !== 'object' ||
+           Array.isArray(saved.contractProgress) ||
+           !saved.contractBaselines || typeof saved.contractBaselines !== 'object' ||
+           Array.isArray(saved.contractBaselines) ||
+           Object.values(saved.contractProgress).some(count =>
+             !Number.isSafeInteger(count) || count < 0) ||
+           Object.values(saved.contractBaselines).some(value => typeof value !== 'boolean'))) ||
         (saved.origin !== null && (!Array.isArray(saved.origin) || saved.origin.length !== 3 ||
           !saved.origin.every(Number.isFinite))) ||
         [saved.explored, saved.failed, saved.discoveries].some(entries =>
@@ -35,11 +58,13 @@ class MemoryStore {
       throw new Error(`Unsupported or invalid memory file: ${this.file}`)
     }
     this.data = {
-      version: 1,
+      version: 2,
       origin: Array.isArray(saved.origin) && saved.origin.length === 3 ? saved.origin : null,
       explored: saved.explored.slice(-MAX_RECORDS),
       failed: saved.failed.slice(-MAX_RECORDS),
-      discoveries: saved.discoveries.slice(-MAX_RECORDS)
+      discoveries: saved.discoveries.slice(-MAX_RECORDS),
+      contractProgress: saved.version === 2 ? saved.contractProgress : {},
+      contractBaselines: saved.version === 2 ? saved.contractBaselines : {}
     }
   }
 
@@ -73,6 +98,31 @@ class MemoryStore {
     this.save()
   }
 
+  recordCollection (resource, count) {
+    if (!resource || !Number.isSafeInteger(count) || count <= 0) return
+    this.data.contractProgress[resource] = Math.min(
+      Number.MAX_SAFE_INTEGER,
+      (this.data.contractProgress[resource] || 0) + count
+    )
+    this.save()
+  }
+
+  seedContractBaseline (username, items) {
+    if (this.data.contractBaselines[username]) return
+    this.data.contractBaselines[username] = true
+    const counts = new Map()
+    for (const item of items) {
+      counts.set(item.name, (counts.get(item.name) || 0) + item.count)
+    }
+    for (const [name, count] of counts) {
+      this.data.contractProgress[name] = Math.min(
+        Number.MAX_SAFE_INTEGER,
+        (this.data.contractProgress[name] || 0) + count
+      )
+    }
+    this.save()
+  }
+
   save () {
     fs.mkdirSync(path.dirname(this.file), { recursive: true })
     const temporary = `${this.file}.${process.pid}.tmp`
@@ -90,4 +140,4 @@ class MemoryStore {
   }
 }
 
-module.exports = { MemoryStore }
+module.exports = { MemoryStore, scopedMemoryFile }

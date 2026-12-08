@@ -19,10 +19,23 @@ const { OreTask } = require('./ore-task')
 const { PlayerInteractor } = require('./player-interactor')
 const { StateMachine } = require('./state-machine')
 const { ThreatMonitor } = require('./threat-monitor')
+const { scopedMemoryFile } = require('./memory-store')
+const { createSectorExclusion } = require('./navigation')
+const { resolveContract } = require('./contracts')
 
 const config = loadConfig()
-const memory = new MemoryStore(config.memoryFile)
-const coordinator = new Coordinator(config.usernames, config, memory)
+const coordinators = new Map()
+
+function coordinatorFor (bot) {
+  const world = config.worldId || `${config.host}:${config.port}`
+  const dimension = bot.game?.dimension || 'unknown'
+  const scope = `${world}|${bot.version}|${dimension}`
+  if (!coordinators.has(scope)) {
+    const memory = new MemoryStore(scopedMemoryFile(config.memoryFile, scope))
+    coordinators.set(scope, new Coordinator(config.usernames, config, memory))
+  }
+  return coordinators.get(scope)
+}
 
 function configureMovements (bot, coordinator, username) {
   const movements = new Movements(bot)
@@ -34,7 +47,11 @@ function configureMovements (bot, coordinator, username) {
   movements.canDig = true
   movements.digCost = 1
   for (const block of bot.registry.blocksArray) {
-    if (block.diggable) movements.blocksCantBreak.delete(block.id)
+    movements.blocksCantBreak.add(block.id)
+  }
+  for (const name of config.pathfinding.breakableBlocks) {
+    const block = bot.data.blocksByName[name]
+    if (block?.diggable) movements.blocksCantBreak.delete(block.id)
   }
   movements.dontMineUnderFallingBlock = true
   movements.dontCreateFlow = true
@@ -48,11 +65,10 @@ function configureMovements (bot, coordinator, username) {
       movements.scafoldingBlocks.push(id)
     }
   }
-  const insideAssignedArea = block =>
-    coordinator.withinBoundary(block.position) && coordinator.withinArea(block.position, username)
-  movements.exclusionAreasStep.push(block => insideAssignedArea(block) ? 0 : 100)
-  movements.exclusionAreasBreak.push(block => insideAssignedArea(block) ? 0 : 100)
-  movements.exclusionAreasPlace.push(block => insideAssignedArea(block) ? 0 : 100)
+  const sectorExclusion = createSectorExclusion(bot, coordinator, username)
+  movements.exclusionAreasStep.push(sectorExclusion)
+  movements.exclusionAreasBreak.push(sectorExclusion)
+  movements.exclusionAreasPlace.push(sectorExclusion)
   bot.pathfinder.setMovements(movements)
 }
 
@@ -63,6 +79,8 @@ function makeBot (username) {
 
   function connect () {
     const currentGeneration = ++generation
+    let respawnTimer = null
+    let ended = false
     const bot = mineflayer.createBot({
       host: config.host,
       port: config.port,
@@ -79,23 +97,43 @@ function makeBot (username) {
     let safety
     let logger
     let playerInteractor
+    let activeCoordinator
+    let spawnSequence = 0
     const chatContext = {}
     let chatHandlerAttached = false
     bot.on('login', () => {
       console.log(`[${username}] Connected to ${config.host}:${config.port}`)
     })
     bot.on('spawn', () => {
+      initializeSpawn().catch(error => {
+        console.error(`[${username}] Spawn initialization failed: ${error.message}`)
+      })
+    })
+
+    async function initializeSpawn () {
+      const thisSpawn = ++spawnSequence
       reconnectDelay = config.reconnect.initialMs
-      controller?.stop()
+      if (respawnTimer) {
+        clearTimeout(respawnTimer)
+        respawnTimer = null
+      }
+      if (controller) await controller.stopAndWait()
+      if (thisSpawn !== spawnSequence || ended || bot.health === 0) return
       logger?.stop()
       safety?.stop()
       playerInteractor?.stop()
       bot.data = minecraftData(bot.version)
+      const coordinator = coordinatorFor(bot)
+      if (activeCoordinator && activeCoordinator !== coordinator) {
+        activeCoordinator.disconnect(username)
+      }
+      activeCoordinator = coordinator
       coordinator.register(username, bot.entity.position.floored())
       configureMovements(bot, coordinator, username)
       logger = new Logger(bot)
       safety = new Safety(bot, config, logger, coordinator)
-      inventory = new InventoryManager(bot, config, logger)
+      inventory = new InventoryManager(bot, config, logger, coordinator)
+      coordinator.seedContractBaseline(username, inventory.items())
       const lighting = new LightingTask(bot, inventory, logger, config)
       const wood = new WoodTask(bot, safety, logger, config, inventory, coordinator)
       const stone = new StoneTask(bot, safety, logger, config, inventory, coordinator, username, lighting)
@@ -109,7 +147,7 @@ function makeBot (username) {
         bot, config, logger, safety, inventory, wood, stone, explore, mobDefense,
         { food, ore, lighting, threatMonitor, droppedItems }
       )
-      playerInteractor = new PlayerInteractor(bot, logger, config.playerInteraction)
+      playerInteractor = new PlayerInteractor(bot, logger, config.playerInteraction, inventory)
       chatContext.machine = controller
       chatContext.inventory = inventory
       if (!chatHandlerAttached) {
@@ -118,14 +156,16 @@ function makeBot (username) {
       }
       controller.start()
       console.log(`[${username}] Spawned; gathering controller running`)
-    })
+    }
     bot.on('death', () => {
       console.warn(`[${username}] Died; waiting for respawn`)
       if (controller) controller.stop()
       logger?.stop()
       safety?.stop()
       playerInteractor?.stop()
-      setTimeout(() => {
+      if (respawnTimer) clearTimeout(respawnTimer)
+      respawnTimer = setTimeout(() => {
+        respawnTimer = null
         if (currentGeneration === generation && bot.health === 0) {
           try {
             bot.respawn()
@@ -138,12 +178,19 @@ function makeBot (username) {
     bot.on('kicked', reason => console.error(`[${username}] Kicked: ${String(reason)}`))
     bot.on('error', error => console.error(`[${username}] Connection error: ${error.message}`))
     bot.on('end', reason => {
+      ended = true
+      spawnSequence++
       console.warn(`[${username}] Disconnected: ${String(reason || 'connection ended')}`)
+      if (respawnTimer) {
+        clearTimeout(respawnTimer)
+        respawnTimer = null
+      }
       controller?.stop()
       logger?.stop()
       safety?.stop()
       playerInteractor?.stop()
-      coordinator.disconnect(username)
+      activeCoordinator?.disconnect(username)
+      activeCoordinator = null
       if (reconnectTimer) return
       const delay = reconnectDelay
       reconnectDelay = Math.min(reconnectDelay * 2, config.reconnect.maximumMs)
@@ -203,8 +250,20 @@ function attachChat (bot, getContext, shouldReply) {
         if (shouldReply) bot.chat('Usage: !contract <resource> <quantity>')
         return
       }
-      config.contracts[contract[1].toLowerCase()] = Number(contract[2])
-      if (shouldReply) bot.chat(`Contract set: ${contract[1]} x${contract[2]}.`)
+      const name = contract[1].toLowerCase()
+      const quantity = Number(contract[2])
+      if (!Number.isSafeInteger(quantity)) {
+        if (shouldReply) bot.chat('Contract quantity must be a safe integer.')
+        return
+      }
+      if (quantity > 0 && !resolveContract(name, config.ores)) {
+        if (shouldReply) {
+          bot.chat(`Unsupported contract "${name}". Ingot contracts need smelting, which is not supported.`)
+        }
+        return
+      }
+      config.contracts[name] = quantity
+      if (shouldReply) bot.chat(`Contract set: ${name} x${quantity}.`)
     }
   })
 }

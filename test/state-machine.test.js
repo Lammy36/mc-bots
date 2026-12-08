@@ -88,7 +88,7 @@ test('selects ore contracts before the default wood-stone ratio', () => {
   }
   const machine = new StateMachine(
     {},
-    { ratio: { logs: 2, stone: 3 }, contracts: { raw_iron: 5 }, ores: [] },
+    { ratio: { logs: 2, stone: 3 }, contracts: { raw_iron: 5 }, ores: ['iron_ore'] },
     { setState: () => {} },
     {},
     inventory,
@@ -103,7 +103,7 @@ test('selects ore contracts before the default wood-stone ratio', () => {
 test('counts mined ore drops toward block-name contracts', () => {
   const machine = new StateMachine(
     {},
-    { ratio: { logs: 2, stone: 3 }, contracts: {}, ores: [] },
+    { ratio: { logs: 2, stone: 3 }, contracts: {}, ores: ['iron_ore'] },
     { setState: () => {} },
     {},
     {
@@ -117,4 +117,70 @@ test('counts mined ore drops toward block-name contracts', () => {
 
   assert.equal(machine.contractCount('iron_ore'), 1)
   assert.equal(machine.contractCount('raw_iron'), 1)
+})
+
+test('falls back to food search and exploration when home supplies have no food', async () => {
+  const { Vec3 } = require('vec3')
+  const bot = {
+    entity: { position: new Vec3(0, 64, 0) },
+    health: 2,
+    food: 0,
+    pathfinder: { setGoal: () => {} }
+  }
+  let foodAttempts = 0
+  let explored = 0
+  const machine = new StateMachine(
+    bot,
+    {
+      home: [0, 64, 0],
+      homeRecallHealth: 4,
+      homeRecallFood: 2,
+      supplyRetryMs: 10000,
+      survivalRetryMs: 1,
+      lowHealthThreshold: 8,
+      foodThreshold: 14,
+      contracts: {},
+      ratio: { logs: 2, stone: 3 }
+    },
+    { setState: () => {}, error: assert.fail },
+    { recoverHealth: async () => {} },
+    {
+      foodCount: () => 0,
+      depositIfNeeded: async () => false,
+      restockIfNeeded: async () => false,
+      eatIfNeeded: async () => false,
+      items: () => []
+    },
+    { run: async () => false },
+    { run: async () => false },
+    { run: async () => { explored++; bot.entity = null; return true } },
+    null,
+    {
+      food: { run: async () => { foodAttempts++; return false }, contractName: null }
+    }
+  )
+
+  await machine.loop()
+  assert.equal(foodAttempts, 1)
+  assert.equal(explored, 1)
+})
+
+test('keeps !come pending until its timeout while the owner is unavailable', async () => {
+  const machine = new StateMachine(
+    { players: {}, pathfinder: { setGoal: () => {} } },
+    { followTimeoutMs: 2000 },
+    { setState: () => {} },
+    {},
+    {},
+    {},
+    {},
+    {}
+  )
+  machine.follow('owner')
+
+  assert.equal(await machine.followOwner(), true)
+  assert.equal(machine.followTarget, 'owner')
+  machine.followDeadline = Date.now() - 1
+  assert.equal(await machine.followOwner(), false)
+  assert.equal(machine.followTarget, null)
 })

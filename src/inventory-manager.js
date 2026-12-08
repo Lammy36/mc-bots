@@ -1,26 +1,46 @@
+const { AsyncLocalStorage } = require('node:async_hooks')
 const { FOOD_ITEMS: FOOD } = require('./food-items')
 const LOG = /_(?:log|stem|hyphae|wood)$/
 const { Vec3 } = require('vec3')
 const { goals: { GoalNear } } = require('mineflayer-pathfinder')
+const { withSpecialNavigation } = require('./navigation')
 
 class InventoryManager {
-  constructor (bot, config, logger) {
+  constructor (bot, config, logger, coordinator = null) {
     this.bot = bot
     this.config = config
     this.logger = logger
+    this.coordinator = coordinator
     this.craftingTablePosition = null
     this.inventoryLockDepth = 0
+    this.inventoryLockTail = Promise.resolve()
+    this.inventoryLockContext = new AsyncLocalStorage()
     this.nextRestockAttempt = 0
+    this.nextDepositAttempt = 0
+  }
+
+  gotoSpecial (goal) {
+    return withSpecialNavigation(this.bot, () => this.bot.pathfinder.goto(goal))
   }
 
   async withInventoryLock (operation) {
+    if (typeof operation !== 'function') throw new TypeError('Inventory operation must be a function')
+    const context = this.inventoryLockContext.getStore()
+    if (context?.manager === this && context.active) return operation()
+    const previous = this.inventoryLockTail
+    let release
+    this.inventoryLockTail = new Promise(resolve => { release = resolve })
+    await previous
     this.inventoryLockDepth++
     this.bot.inventoryBusy = true
+    const lockContext = { manager: this, active: true }
     try {
-      return await operation()
+      return await this.inventoryLockContext.run(lockContext, operation)
     } finally {
+      lockContext.active = false
       this.inventoryLockDepth--
       if (this.inventoryLockDepth === 0) this.bot.inventoryBusy = false
+      release()
     }
   }
 
@@ -76,6 +96,10 @@ class InventoryManager {
   }
 
   async craftSword (name) {
+    return this.withInventoryLock(() => this.craftSwordUnlocked(name))
+  }
+
+  async craftSwordUnlocked (name) {
     if (this.count(item => item.name === 'stick') < 1) {
       if (!await this.makePlanks(2) || !await this.craftOnce('stick')) return null
     }
@@ -142,7 +166,11 @@ class InventoryManager {
     this.nextRestockAttempt = Date.now() + 30000
 
     const position = new Vec3(...this.config.supplyChest)
-    await this.bot.pathfinder.goto(new GoalNear(position.x, position.y, position.z, 3))
+    try {
+      await this.gotoSpecial(new GoalNear(position.x, position.y, position.z, 3))
+    } catch (error) {
+      throw new Error(`Could not reach supplyChest at ${position}: ${error.message}`, { cause: error })
+    }
     const chest = this.bot.blockAt(position)
     if (!chest || !/chest|barrel/.test(chest.name)) {
       throw new Error(`Configured supplyChest is not a chest/barrel at ${position}`)
@@ -169,6 +197,10 @@ class InventoryManager {
   }
 
   async craftOnce (name, table = null) {
+    return this.withInventoryLock(() => this.craftOnceUnlocked(name, table))
+  }
+
+  async craftOnceUnlocked (name, table = null) {
     const itemData = this.bot.data.itemsByName[name]
     if (!itemData) return false
     const recipes = this.bot.recipesFor(itemData.id, null, 1, table)
@@ -178,6 +210,10 @@ class InventoryManager {
   }
 
   async makePlanks (minimum) {
+    return this.withInventoryLock(() => this.makePlanksUnlocked(minimum))
+  }
+
+  async makePlanksUnlocked (minimum) {
     while (this.count(item => item.name.endsWith('_planks')) < minimum) {
       const before = this.count(item => item.name.endsWith('_planks'))
       const inputs = [...new Set(this.items()
@@ -209,6 +245,10 @@ class InventoryManager {
   }
 
   async ensureTable () {
+    return this.withInventoryLock(() => this.ensureTableUnlocked())
+  }
+
+  async ensureTableUnlocked () {
     const tableId = this.bot.data.blocksByName.crafting_table?.id
     if (!tableId) return null
     if (this.craftingTablePosition) {
@@ -305,6 +345,10 @@ class InventoryManager {
   }
 
   async replaceWornTool () {
+    return this.withInventoryLock(() => this.replaceWornToolUnlocked())
+  }
+
+  async replaceWornToolUnlocked () {
     const worn = this.items().find(item => {
       if (!/(?:pickaxe|_axe)$/.test(item.name)) return false
       const durability = this.bot.data.itemsByName[item.name]?.maxDurability
@@ -343,8 +387,14 @@ class InventoryManager {
 
   async depositIfNeededUnlocked () {
     if (!this.config.baseChest || this.items().length < this.config.inventoryFullAt) return false
+    if (Date.now() < this.nextDepositAttempt) return false
+    this.nextDepositAttempt = Date.now() + (this.config.chestRetryMs || 30000)
     const position = new Vec3(...this.config.baseChest)
-    await this.bot.pathfinder.goto(new GoalNear(position.x, position.y, position.z, 3))
+    try {
+      await this.gotoSpecial(new GoalNear(position.x, position.y, position.z, 3))
+    } catch (error) {
+      throw new Error(`Could not reach baseChest at ${position}: ${error.message}`, { cause: error })
+    }
     const chest = this.bot.blockAt(position)
     if (!chest || !/chest|barrel/.test(chest.name)) {
       throw new Error(`Configured baseChest is not a chest/barrel at ${position}`)
@@ -373,6 +423,7 @@ class InventoryManager {
     } finally {
       container.close()
     }
+    if (deposited) this.nextDepositAttempt = 0
     return deposited
   }
 

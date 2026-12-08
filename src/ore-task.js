@@ -1,4 +1,10 @@
 const { collectSafeBlock } = require('./collect-safe')
+const { captureTaskVersion, isTaskCancelled } = require('./task-cancellation')
+const {
+  resolveContract,
+  inventorySnapshot,
+  recordInventoryDelta
+} = require('./contracts')
 
 class OreTask {
   constructor (bot, safety, inventory, logger, config, coordinator = null) {
@@ -12,19 +18,10 @@ class OreTask {
   }
 
   findTarget () {
-    const ores = new Set(this.config.ores)
-    if (this.contractName) {
-      const contract = this.contractName
-        .replace(/^raw_/, '')
-        .replace(/_ore$/, '')
-        .replace(/_ingot$/, '')
-      const searchTerm = contract === 'lapis_lazuli' ? 'lapis' : contract
-      const matchingOres = [...ores].filter(name => name.includes(searchTerm))
-      if (matchingOres.length) {
-        ores.clear()
-        matchingOres.forEach(name => ores.add(name))
-      }
-    }
+    const contract = this.contractName
+      ? resolveContract(this.contractName, this.config.ores)
+      : null
+    const ores = new Set(contract?.kind === 'ore' ? contract.blocks : this.config.ores)
     const positions = this.bot.findBlocks({
       point: this.bot.entity.position,
       matching: block => ores.has(block.name),
@@ -58,18 +55,23 @@ class OreTask {
   }
 
   async run (target = this.findTarget()) {
+    const taskVersion = captureTaskVersion(this.bot)
     if (!target) return false
     if (this.coordinator && !this.coordinator.claim(target.position, this.bot.username)) return false
-    const before = this.inventory.items().reduce((sum, item) => sum + item.count, 0)
+    const before = inventorySnapshot(this.inventory.items())
     this.safety.setTarget(target.position)
     try {
       if (!this.safety.isSafeTarget(this.bot.blockAt(target.position))) return false
-      await collectSafeBlock(this.bot, target)
-      const after = this.inventory.items().reduce((sum, item) => sum + item.count, 0)
-      this.logger.record(1, Math.max(0, after - before))
+      await collectSafeBlock(this.bot, target, this.inventory)
+      const after = inventorySnapshot(this.inventory.items())
+      const gained = [...after].reduce((sum, [name, count]) =>
+        sum + Math.max(0, count - (before.get(name) || 0)), 0)
+      this.logger.record(1, gained)
+      recordInventoryDelta(this.coordinator, before, after)
       if (this.coordinator?.discover(target.name, target.position)) this.coordinator.flush()
       return true
     } catch (error) {
+      if (isTaskCancelled(this.bot, taskVersion, error)) return false
       this.safety.blacklistTarget(target.position)
       this.coordinator?.recordFailure(target.position)
       this.logger.error(error, 'mine ore')

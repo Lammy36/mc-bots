@@ -68,3 +68,41 @@ test('filters remembered ores to the active contract', () => {
 
   assert.equal(task.findTarget()?.name, 'diamond_ore')
 })
+
+test('does not blacklist a target when pathfinding is deliberately cancelled', async () => {
+  const position = new Vec3(1, 0, 0)
+  const target = { name: 'iron_ore', type: 1, position, harvestTools: {} }
+  let blacklistCalls = 0
+  const bot = {
+    username: 'bot',
+    entity: { position: new Vec3(0, 0, 0) },
+    pathfinder: {
+      goto: async () => {
+        bot.taskCancellationVersion = 1
+        const error = new Error('goal changed')
+        error.name = 'GoalChanged'
+        throw error
+      }
+    },
+    blockAt: () => target,
+    tool: { equipForBlock: async () => {} },
+    canDigBlock: () => true
+  }
+  const safety = {
+    isSafeTarget: () => true,
+    setTarget: () => {},
+    blacklistTarget: () => { blacklistCalls++ }
+  }
+  const inventory = {
+    items: () => [],
+    withInventoryLock: async operation => operation()
+  }
+  const task = new OreTask(bot, safety, inventory, { error: assert.fail }, {
+    ores: ['iron_ore'],
+    scanDistance: 16,
+    maxTargets: 20
+  })
+
+  assert.equal(await task.run(target), false)
+  assert.equal(blacklistCalls, 0)
+})

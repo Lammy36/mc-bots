@@ -162,6 +162,18 @@ class Coordinator {
   forgetDiscovery (resource, position) {
     this.memory.forgetDiscovery(resource, position)
   }
+
+  recordCollection (resource, count) {
+    this.memory.recordCollection(resource, count)
+  }
+
+  seedContractBaseline (username, items) {
+    this.memory.seedContractBaseline(username, items)
+  }
+
+  contractProgress (resource) {
+    return this.memory.data.contractProgress[resource] || 0
+  }
 }
 
 module.exports = { Coordinator }

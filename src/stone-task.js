@@ -1,5 +1,12 @@
 const { goals: { GoalNear } } = require('mineflayer-pathfinder')
 const { collectSafeBlock } = require('./collect-safe')
+const { captureTaskVersion, isTaskCancelled } = require('./task-cancellation')
+
+const TUNNEL_BLOCKS = new Set([
+  'stone', 'deepslate', 'granite', 'diorite', 'andesite', 'tuff', 'calcite',
+  'dripstone_block', 'netherrack', 'basalt', 'smooth_basalt', 'blackstone',
+  'end_stone'
+])
 
 class StoneTask {
   constructor (bot, safety, logger, config, inventory, coordinator = null, username = bot.username, lightingTask = null) {
@@ -63,27 +70,33 @@ class StoneTask {
        this.coordinator.withinArea(position, this.username))
   }
 
+  isMineableTunnelBlock (block) {
+    return Boolean(block && TUNNEL_BLOCKS.has(block.name))
+  }
+
   async clearPositions (positions) {
+    const taskVersion = captureTaskVersion(this.bot)
     let cleared = 0
     let discovered = false
     for (const targetPosition of positions) {
       if (!this.isInBounds(targetPosition)) continue
       if (this.coordinator?.isFailed(targetPosition)) continue
       const block = this.bot.blockAt(targetPosition)
-      if (!block || block.boundingBox !== 'block' || !this.safety.isSafeTarget(block)) continue
-      if (/_log$|_stem$|_hyphae$|_wood$|chest|crafting_table/.test(block.name)) continue
+      if (!this.isMineableTunnelBlock(block) || block.boundingBox !== 'block' ||
+          !this.safety.isSafeTarget(block)) continue
       if (this.coordinator && !this.coordinator.claim(block.position, this.username)) continue
       this.safety.setTarget(block.position)
       const before = this.inventory.cobbleCount()
       let collected = false
       try {
-        collected = await collectSafeBlock(this.bot, block)
+        collected = await collectSafeBlock(this.bot, block, this.inventory)
         if (collected) {
           cleared++
         } else {
           this.safety.blacklistTarget(block.position)
         }
       } catch (error) {
+        if (isTaskCancelled(this.bot, taskVersion, error)) return cleared
         this.safety.blacklistTarget(block.position)
         this.logger.error(error, 'collect stone')
       } finally {
@@ -93,7 +106,9 @@ class StoneTask {
       if (!collected) this.coordinator?.recordFailure(block.position)
       else if (this.coordinator?.discover(block.name, block.position)) discovered = true
       if (collected && block.name === 'stone') {
-        this.logger.record(1, Math.max(0, this.inventory.cobbleCount() - before))
+        const gained = Math.max(0, this.inventory.cobbleCount() - before)
+        this.logger.record(1, gained)
+        this.coordinator?.recordCollection('cobblestone', gained)
       }
     }
     if (discovered) this.coordinator.flush()

@@ -70,8 +70,6 @@ class ExploreTask {
     if (!options.length) return false
 
     const destination = options[Math.floor(Math.random() * options.length)]
-    this.markVisited(destination)
-    this.coordinator?.recordExplored(destination)
     try {
       await this.bot.pathfinder.goto(new GoalNear(
         destination.x,
@@ -79,6 +77,8 @@ class ExploreTask {
         destination.z,
         1
       ))
+      this.markVisited(destination)
+      this.coordinator?.recordExplored(destination)
       return true
     } catch (error) {
       this.logger.error(error, 'explore waypoint')

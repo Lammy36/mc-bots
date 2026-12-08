@@ -1,6 +1,7 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const { mergeDefaults } = require('../src/config')
+const { resolveContract } = require('../src/contracts')
 
 test('adds new settings while preserving legacy config overrides', () => {
   const config = mergeDefaults({
@@ -13,6 +14,22 @@ test('adds new settings while preserving legacy config overrides', () => {
   assert.equal(config.scanDistance, 48)
   assert.equal(config.explorationRadius, 128)
   assert.deepEqual(config.reserve, { food: 3, buildingBlocks: 5, saplings: 4 })
-  assert.equal(config.playerInteraction.enabled, true)
+  assert.equal(config.playerInteraction.enabled, false)
   assert.deepEqual(config.contracts, {})
+  assert.deepEqual(config.reconnect, { initialMs: 3000, maximumMs: 60000 })
+  assert.equal(config.followTimeoutMs, 120000)
+  assert.equal(config.treeRegeneration.plantPerTree, 1)
+})
+
+test('resolves supported contract outputs and rejects unsupported ingots', () => {
+  const ores = [
+    'iron_ore', 'deepslate_iron_ore', 'gold_ore', 'copper_ore',
+    'nether_quartz_ore', 'coal_ore'
+  ]
+  assert.equal(resolveContract('iron_ore', ores).output, 'raw_iron')
+  assert.equal(resolveContract('gold', ores).output, 'raw_gold')
+  assert.equal(resolveContract('copper', ores).output, 'raw_copper')
+  assert.equal(resolveContract('quartz', ores).output, 'quartz')
+  assert.equal(resolveContract('iron_ingot', ores), null)
+  assert.equal(resolveContract('unknown_block', ores), null)
 })
