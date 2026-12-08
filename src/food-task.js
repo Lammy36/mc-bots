@@ -106,7 +106,7 @@ class FoodTask {
       const beforeItems = inventorySnapshot(this.inventory.items())
       try {
         await this.bot.pathfinder.goto(new GoalFollow(entity, 1.5))
-        await wait(400)
+        await wait(200)
       } catch (error) {
         if (isTaskCancelled(this.bot, taskVersion, error)) return false
         this.logger.error(error, 'collect dropped food')
@@ -166,7 +166,7 @@ class FoodTask {
           ? await this.inventory.withInventoryLock(harvest)
           : await harvest()
         if (!activated) return false
-        await wait(400)
+        await wait(200)
       } else {
         await collectSafeBlock(this.bot, crop, this.inventory)
       }

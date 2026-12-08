@@ -41,7 +41,7 @@ class DroppedItemTask {
     const before = inventorySnapshot(this.inventory.items())
     try {
       await this.bot.pathfinder.goto(new GoalFollow(target.entity, 1.5))
-      await wait(400)
+      await wait(200)
       const after = inventorySnapshot(this.inventory.items())
       const gained = [...after].reduce((sum, [name, count]) =>
         sum + Math.max(0, count - (before.get(name) || 0)), 0)

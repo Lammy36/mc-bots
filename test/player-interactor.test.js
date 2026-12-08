@@ -170,3 +170,18 @@ test('does not interact while an inventory transaction is active', async t => {
 
   assert.equal(activations, 0)
 })
+
+test('starts and stops interaction polling when enabled through runtime config', t => {
+  const interactor = new PlayerInteractor(
+    makeBot(null),
+    { error: assert.fail },
+    { enabled: false, allowlist: [], range: 3.5, cooldownMs: 5000 }
+  )
+  t.after(() => interactor.stop())
+
+  assert.equal(interactor.timer, null)
+  interactor.setEnabled(true)
+  assert.notEqual(interactor.timer, null)
+  interactor.setEnabled(false)
+  assert.equal(interactor.timer, null)
+})

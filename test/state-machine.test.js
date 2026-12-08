@@ -1,5 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
+const { EventEmitter } = require('node:events')
 const { StateMachine, STATES } = require('../src/state-machine')
 
 test('explores when initial wood search finds no logs and no pickaxe exists', async () => {
@@ -32,6 +33,55 @@ test('explores when initial wood search finds no logs and no pickaxe exists', as
       }
     }
   )
+
+  await machine.loop()
+
+  assert.equal(explored, 1)
+  assert.equal(machine.state, STATES.EXPLORE)
+})
+
+test('wanders periodically even while gathering targets remain available', async () => {
+  const { Vec3 } = require('vec3')
+  const bot = {
+    entity: { position: new Vec3(0, 64, 0) },
+    health: 20,
+    food: 20,
+    pathfinder: { setGoal: () => {} }
+  }
+  let explored = 0
+  const machine = new StateMachine(
+    bot,
+    {
+      explorationIntervalMs: 1000,
+      lowHealthThreshold: 8,
+      foodThreshold: 14,
+      food: { reserve: 0 },
+      baseChest: null,
+      contracts: {},
+      ratio: { logs: 2, stone: 3 }
+    },
+    { setState: () => {}, error: assert.fail },
+    { recoverHealth: async () => {} },
+    {
+      items: () => [],
+      foodCount: () => 10,
+      restockIfNeeded: async () => false,
+      eatIfNeeded: async () => false,
+      ensureTools: async () => {
+        assert.fail('periodic exploration should happen before another gathering cycle')
+      }
+    },
+    { run: async () => false },
+    { run: async () => false },
+    {
+      run: async () => {
+        explored++
+        bot.entity = null
+        return true
+      }
+    }
+  )
+  machine.lastExplorationAt = 0
 
   await machine.loop()
 
@@ -78,6 +128,49 @@ test('defends against a nearby hostile before continuing resource tasks', async 
   assert.equal(defended, 1)
   assert.equal(gathered, 0)
   assert.equal(machine.state, STATES.DEFEND)
+})
+
+test('interrupts active pathing and digging immediately when a hostile spawns nearby', () => {
+  const bot = new EventEmitter()
+  let goal = {}
+  let stoppedDigging = 0
+  Object.assign(bot, {
+    entity: { position: new (require('vec3').Vec3)(0, 0, 0) },
+    health: 20,
+    time: { isDay: true },
+    targetDigBlock: {},
+    pathfinder: {
+      get goal () { return goal },
+      setGoal: value => { goal = value }
+    },
+    stopDigging: () => { stoppedDigging++ }
+  })
+  const machine = new StateMachine(
+    bot,
+    { hostileRange: 16 },
+    { setState: () => {}, error: assert.fail },
+    {},
+    {},
+    {},
+    {},
+    {}
+  )
+  machine.running = true
+  machine.state = STATES.GATHER_STONE
+  machine.start()
+  const hostile = {
+    kind: 'Hostile mobs',
+    position: new (require('vec3').Vec3)(2, 0, 0)
+  }
+
+  bot.emit('entitySpawn', hostile)
+
+  assert.equal(machine.threatInterruptPending, true)
+  assert.equal(bot.taskCancellationVersion, 1)
+  assert.equal(goal, null)
+  assert.equal(stoppedDigging, 1)
+  machine.stop()
+  assert.equal(bot.listenerCount('entitySpawn'), 0)
 })
 
 test('selects ore contracts before the default wood-stone ratio', () => {

@@ -2,6 +2,12 @@ const { Vec3 } = require('vec3')
 
 const MAX_RECORDS = 10000
 
+function coordinatorScope (config, bot, username) {
+  const world = config.worldId || `${config.host}:${config.port}`
+  const dimension = bot.game?.dimension || 'unknown'
+  return `${world}|${bot.version}|${dimension}|${username.toLowerCase()}`
+}
+
 class Coordinator {
   constructor (usernames, config, memory) {
     this.usernames = usernames
@@ -176,4 +182,4 @@ class Coordinator {
   }
 }
 
-module.exports = { Coordinator }
+module.exports = { Coordinator, coordinatorScope }

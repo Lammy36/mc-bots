@@ -18,7 +18,9 @@ test('adds new settings while preserving legacy config overrides', () => {
   assert.deepEqual(config.contracts, {})
   assert.deepEqual(config.reconnect, { initialMs: 3000, maximumMs: 60000 })
   assert.equal(config.followTimeoutMs, 120000)
+  assert.equal(config.explorationIntervalMs, 120000)
   assert.equal(config.treeRegeneration.plantPerTree, 1)
+  assert.equal(config.pathfinding.tickTimeoutMs, 25)
 })
 
 test('resolves supported contract outputs and rejects unsupported ingots', () => {

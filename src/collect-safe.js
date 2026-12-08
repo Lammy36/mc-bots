@@ -36,7 +36,7 @@ async function collectSafeBlockUnlocked (bot, target) {
   bot.on('itemDrop', onItemDrop)
   try {
     await bot.dig(block, true)
-    await delay(500)
+    await delay(200)
   } finally {
     bot.removeListener('itemDrop', onItemDrop)
   }

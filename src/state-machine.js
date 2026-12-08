@@ -1,7 +1,11 @@
 const { goals: { GoalFollow, GoalNear } } = require('mineflayer-pathfinder')
 const { resolveContract, contractCount } = require('./contracts')
 const { withSpecialNavigation } = require('./navigation')
-const { cancelCurrentTask } = require('./task-cancellation')
+const {
+  cancelCurrentTask,
+  captureTaskVersion,
+  isTaskCancelled
+} = require('./task-cancellation')
 
 const STATES = Object.freeze({
   IDLE: 'IDLE',
@@ -42,6 +46,10 @@ class StateMachine {
     this.followContinuously = false
     this.followDeadline = null
     this.followGoal = null
+    this.threatInterruptPending = false
+    this.threatSpawnListener = entity => this.interruptForThreat(entity)
+    this.threatListenerAttached = false
+    this.lastExplorationAt = Date.now()
     this.homeRequested = false
     this.homeRetryAt = 0
     this.supplyRetryAt = 0
@@ -54,11 +62,18 @@ class StateMachine {
 
   start () {
     this.enabled = true
+    if (this.bot.on && !this.threatListenerAttached) {
+      this.bot.on('entitySpawn', this.threatSpawnListener)
+      this.threatListenerAttached = true
+    }
     if (!this.running) this.loopPromise = this.loop()
   }
 
   stop () {
     this.enabled = false
+    this.bot.removeListener?.('entitySpawn', this.threatSpawnListener)
+    this.threatListenerAttached = false
+    this.threatInterruptPending = false
     cancelCurrentTask(this.bot)
     this.homeRequested = false
     this.followTarget = null
@@ -69,6 +84,26 @@ class StateMachine {
     this.safety.setTarget?.(null)
     this.state = STATES.IDLE
     this.logger.setState(STATES.IDLE)
+  }
+
+  interruptForThreat (entity) {
+    if (!this.running || !this.enabled ||
+        [STATES.DEFEND, STATES.RECOVER].includes(this.state) ||
+        entity?.kind !== 'Hostile mobs' || !entity.position || !this.bot.entity) return false
+    const range = this.bot.time?.isDay === false
+      ? this.config.dayNight?.nightHostileRange || this.config.hostileRange
+      : this.config.hostileRange
+    if (entity.position.distanceTo(this.bot.entity.position) > range) return false
+
+    this.threatInterruptPending = true
+    cancelCurrentTask(this.bot)
+    try {
+      if (this.bot.pathfinder.goal) this.bot.pathfinder.setGoal(null)
+      if (this.bot.targetDigBlock) this.bot.stopDigging()
+    } catch (error) {
+      this.logger.error(error, 'interrupt task for hostile')
+    }
+    return true
   }
 
   async stopAndWait () {
@@ -161,6 +196,7 @@ class StateMachine {
 
   async recallHome () {
     if (!this.config.home) return false
+    const taskVersion = captureTaskVersion(this.bot)
     this.stopFollowing()
     const [x, y, z] = this.config.home
     if (this.bot.entity.position.distanceTo({ x, y, z }) <= 4) return true
@@ -177,6 +213,7 @@ class StateMachine {
       this.homeFailures = 0
       return true
     } catch (error) {
+      if (isTaskCancelled(this.bot, taskVersion, error)) return false
       this.logger.error(error, 'return home')
       this.homeFailures++
       const backoff = Math.min(retryMs * (2 ** Math.min(this.homeFailures - 1, 4)), 5 * 60 * 1000)
@@ -191,9 +228,17 @@ class StateMachine {
       this.foodTask.contractName = null
       if (await this.foodTask.run()) return true
     }
-    if (this.exploreTask && await this.exploreTask.run()) return true
+    if (this.threatInterruptPending) return false
+    if (this.exploreTask && await this.explore()) return true
+    if (this.threatInterruptPending) return false
     await wait(this.config.survivalRetryMs || 5000)
     return false
+  }
+
+  async explore () {
+    this.lastExplorationAt = Date.now()
+    this.setState(STATES.EXPLORE)
+    return this.exploreTask.run()
   }
 
   async loop () {
@@ -231,6 +276,7 @@ class StateMachine {
             if (this.inventory.foodCount?.() === 0 && await this.seekEmergencyFood()) continue
           }
         }
+        if (this.threatInterruptPending) continue
         if (this.bot.health <= this.config.lowHealthThreshold) {
           this.setState(STATES.RECOVER)
           await this.safety.recoverHealth()
@@ -256,12 +302,15 @@ class StateMachine {
         }
         const hostile = this.threatMonitor?.findTarget() || this.mobDefense?.findTarget()
         if (hostile) {
+          this.threatInterruptPending = false
           this.setState(STATES.DEFEND)
           if (await this.mobDefense?.run(hostile)) continue
         }
+        this.threatInterruptPending = false
         if (await this.followOwner()) continue
         this.setState(STATES.COLLECT_DROPS)
         if (await this.droppedItems?.run()) continue
+        if (this.threatInterruptPending) continue
         if (this.foodTask) this.foodTask.contractName = null
         const nightReserve = this.config.dayNight?.nightFoodPriority && this.bot.time?.isDay === false
           ? 2
@@ -271,24 +320,32 @@ class StateMachine {
             this.foodTask) {
           this.setState(STATES.GATHER_FOOD)
           if (await this.foodTask.run()) continue
+          if (this.threatInterruptPending) continue
         }
         if (this.config.baseChest && this.inventory.items().length >= this.config.inventoryFullAt) {
           this.setState(STATES.DEPOSIT)
           if (await this.inventory.depositIfNeeded()) continue
+          if (this.threatInterruptPending) continue
         }
         this.setState(STATES.RESTOCK)
         if (await this.inventory.restockIfNeeded?.()) continue
+        if (this.threatInterruptPending) continue
+        if (Date.now() - this.lastExplorationAt >= this.config.explorationIntervalMs) {
+          if (await this.explore()) continue
+          if (this.threatInterruptPending) continue
+        }
         if (this.foodTask) this.foodTask.contractName = null
         if (this.oreTask) this.oreTask.contractName = null
         this.woodTask.contractName = null
         this.setState(STATES.CRAFT)
         const hasPick = await this.inventory.ensureTools()
+        if (this.threatInterruptPending) continue
         if (!hasPick) {
           this.setState(STATES.GATHER_WOOD)
           const foundWood = await this.woodTask.run()
+          if (this.threatInterruptPending) continue
           if (!foundWood) {
-            this.setState(STATES.EXPLORE)
-            const moved = await this.exploreTask.run()
+            const moved = await this.explore()
             if (!moved) await wait(1500)
           } else {
             await wait(200)
@@ -308,13 +365,15 @@ class StateMachine {
           this.woodTask.contractName = this.activeContract
           didWork = await this.woodTask.run()
         } else didWork = await this.stoneTask.run()
+        if (this.threatInterruptPending) continue
         if (!didWork) {
           if (await this.oreTask?.run()) continue
+          if (this.threatInterruptPending) continue
           if ((this.inventory.foodCount?.() || 0) <
               (this.config.food?.reserve || 0) + nightReserve &&
               await this.foodTask?.run()) continue
-          this.setState(STATES.EXPLORE)
-          const moved = await this.exploreTask.run()
+          if (this.threatInterruptPending) continue
+          const moved = await this.explore()
           if (!moved) await wait(1500)
         }
       }

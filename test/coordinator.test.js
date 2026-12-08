@@ -4,7 +4,7 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { Vec3 } = require('vec3')
-const { Coordinator } = require('../src/coordinator')
+const { Coordinator, coordinatorScope } = require('../src/coordinator')
 const { MemoryStore, scopedMemoryFile } = require('../src/memory-store')
 
 test('coordinates bounded sectors, exclusive claims, and disconnect release', t => {
@@ -47,6 +47,45 @@ test('isolates persistent memory by world and dimension scope', t => {
   memory.data.origin = [1, 2, 3]
   memory.save()
   assert.equal(new MemoryStore(netherFile).data.origin, null)
+})
+
+test('gives each bot independent coordination, claims, discoveries, and memory', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-bots-independent-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const config = {
+    host: 'server',
+    port: 25565,
+    explorationRadius: 100,
+    coordination: { claimMs: 10000 }
+  }
+  const bot = { version: '1.21', game: { dimension: 'overworld' } }
+  const northScope = coordinatorScope(config, bot, 'north')
+  const southScope = coordinatorScope(config, bot, 'south')
+  assert.notEqual(northScope, southScope)
+
+  const north = new Coordinator(['north'], config, new MemoryStore(
+    scopedMemoryFile(path.join(dir, 'memory.json'), northScope)
+  ))
+  const south = new Coordinator(['south'], config, new MemoryStore(
+    scopedMemoryFile(path.join(dir, 'memory.json'), southScope)
+  ))
+  const northOrigin = new Vec3(0, 0, 0)
+  const southOrigin = new Vec3(10, 0, 0)
+  const target = new Vec3(20, 0, 0)
+  north.register('north', northOrigin)
+  south.register('south', southOrigin)
+
+  assert.equal(north.withinArea(target, 'north'), true)
+  assert.equal(south.withinArea(target, 'south'), true)
+  assert.notDeepEqual(north.origin, south.origin)
+  assert.equal(north.claim(target, 'north'), true)
+  assert.equal(south.claim(target, 'south'), true)
+  north.discover('iron_ore', target)
+  north.recordCollection('raw_iron', 2)
+  assert.equal(north.knownPositions(['iron_ore']).length, 1)
+  assert.equal(south.knownPositions(['iron_ore']).length, 0)
+  assert.equal(north.contractProgress('raw_iron'), 2)
+  assert.equal(south.contractProgress('raw_iron'), 0)
 })
 
 test('persists origin, explored positions, failures, and discoveries', t => {

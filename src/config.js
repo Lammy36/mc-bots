@@ -7,6 +7,7 @@ const DEFAULTS = {
   maxTargets: 512,
   maxStaircaseDepth: 8,
   explorationRadius: 500,
+  explorationIntervalMs: 120000,
   inventoryFullAt: 32,
   foodThreshold: 14,
   lowHealthThreshold: 8,
@@ -29,6 +30,7 @@ const DEFAULTS = {
   followTimeoutMs: 120000,
   treeRegeneration: { plantPerTree: 1 },
   pathfinding: {
+    tickTimeoutMs: 25,
     breakableBlocks: [
       'oak_leaves', 'spruce_leaves', 'birch_leaves', 'jungle_leaves',
       'acacia_leaves', 'dark_oak_leaves', 'mangrove_leaves', 'cherry_leaves',
@@ -69,7 +71,10 @@ function mergeDefaults (config) {
 function loadConfig () {
   const file = path.resolve(process.cwd(), 'config.json')
   const config = mergeDefaults(JSON.parse(fs.readFileSync(file, 'utf8')))
+  return validateConfig(config)
+}
 
+function validateConfig (config) {
   for (const key of ['host', 'owner']) {
     if (typeof config[key] !== 'string' || config[key].trim() === '') {
       throw new Error(`config.json requires a non-empty "${key}"`)
@@ -145,11 +150,14 @@ function loadConfig () {
     throw new Error('config.json playerInteraction settings are invalid')
   }
   if (!Number.isInteger(config.followTimeoutMs) || config.followTimeoutMs <= 0 ||
+      !Number.isInteger(config.explorationIntervalMs) || config.explorationIntervalMs < 1000 ||
       !Number.isInteger(config.treeRegeneration.plantPerTree) ||
       config.treeRegeneration.plantPerTree <= 0 ||
+      !Number.isInteger(config.pathfinding.tickTimeoutMs) ||
+      config.pathfinding.tickTimeoutMs < 1 || config.pathfinding.tickTimeoutMs > 50 ||
       !Array.isArray(config.pathfinding.breakableBlocks) ||
       config.pathfinding.breakableBlocks.some(name => typeof name !== 'string' || !name)) {
-    throw new Error('config.json followTimeoutMs, treeRegeneration, or pathfinding settings are invalid')
+    throw new Error('config.json explorationIntervalMs, followTimeoutMs, treeRegeneration, or pathfinding settings are invalid')
   }
   if (config.worldId !== null && (typeof config.worldId !== 'string' || !config.worldId.trim())) {
     throw new Error('config.json "worldId" must be null or a non-empty string')
@@ -181,4 +189,4 @@ function loadConfig () {
   return config
 }
 
-module.exports = { loadConfig, mergeDefaults }
+module.exports = { loadConfig, mergeDefaults, validateConfig }

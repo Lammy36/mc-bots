@@ -18,6 +18,7 @@
   "maxTargets": 512,
   "maxStaircaseDepth": 8,
   "explorationRadius": 500,
+  "explorationIntervalMs": 120000,
   "home": null,
   "homeRecallHealth": 4,
   "homeRecallFood": 2,
@@ -31,6 +32,7 @@
     "plantPerTree": 1
   },
   "pathfinding": {
+    "tickTimeoutMs": 25,
     "breakableBlocks": [
       "oak_leaves",
       "spruce_leaves",

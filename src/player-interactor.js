@@ -15,14 +15,28 @@ class PlayerInteractor {
     this.inventory = inventory
     this.lastAttempt = new Map()
     this.busy = false
-    this.timer = config.enabled ? setInterval(() => {
+    this.timer = null
+    if (config.enabled) this.start()
+  }
+
+  start () {
+    if (this.timer) return
+    this.timer = setInterval(() => {
       this.interact().catch(error => this.logger.error(error, 'player interaction'))
-    }, 2000) : null
-    this.timer?.unref()
+    }, 2000)
+    this.timer.unref()
+  }
+
+  setEnabled (enabled) {
+    if (enabled) this.start()
+    else this.stop()
   }
 
   stop () {
-    if (this.timer) clearInterval(this.timer)
+    if (this.timer) {
+      clearInterval(this.timer)
+      this.timer = null
+    }
   }
 
   async interact () {

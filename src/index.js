@@ -3,7 +3,7 @@ const minecraftData = require('minecraft-data')
 const { pathfinder, Movements } = require('mineflayer-pathfinder')
 const toolPlugin = require('mineflayer-tool').plugin
 const { loadConfig } = require('./config')
-const { Coordinator } = require('./coordinator')
+const { Coordinator, coordinatorScope } = require('./coordinator')
 const { DroppedItemTask } = require('./dropped-item-task')
 const { Logger } = require('./logger')
 const { MemoryStore } = require('./memory-store')
@@ -22,22 +22,38 @@ const { ThreatMonitor } = require('./threat-monitor')
 const { scopedMemoryFile } = require('./memory-store')
 const { createSectorExclusion } = require('./navigation')
 const { resolveContract } = require('./contracts')
+const { executeConfigCommand } = require('./config-chat')
 
 const config = loadConfig()
 const coordinators = new Map()
+const playerInteractors = new Set()
+const handledConfigMessages = new Map()
 
-function coordinatorFor (bot) {
-  const world = config.worldId || `${config.host}:${config.port}`
-  const dimension = bot.game?.dimension || 'unknown'
-  const scope = `${world}|${bot.version}|${dimension}`
+function isDuplicateConfigMessage (username, message) {
+  const now = Date.now()
+  for (const [key, seenAt] of handledConfigMessages) {
+    if (now - seenAt > 2000) handledConfigMessages.delete(key)
+  }
+  const key = `${username.toLowerCase()}\u0000${message}`
+  if (handledConfigMessages.has(key)) return true
+  handledConfigMessages.set(key, now)
+  while (handledConfigMessages.size > 128) {
+    handledConfigMessages.delete(handledConfigMessages.keys().next().value)
+  }
+  return false
+}
+
+function coordinatorFor (bot, username) {
+  const scope = coordinatorScope(config, bot, username)
   if (!coordinators.has(scope)) {
     const memory = new MemoryStore(scopedMemoryFile(config.memoryFile, scope))
-    coordinators.set(scope, new Coordinator(config.usernames, config, memory))
+    coordinators.set(scope, new Coordinator([username], config, memory))
   }
   return coordinators.get(scope)
 }
 
 function configureMovements (bot, coordinator, username) {
+  bot.pathfinder.tickTimeout = config.pathfinding.tickTimeoutMs
   const movements = new Movements(bot)
   movements.allowParkour = false
   movements.allow1by1towers = true
@@ -122,8 +138,9 @@ function makeBot (username) {
       logger?.stop()
       safety?.stop()
       playerInteractor?.stop()
+      if (playerInteractor) playerInteractors.delete(playerInteractor)
       bot.data = minecraftData(bot.version)
-      const coordinator = coordinatorFor(bot)
+      const coordinator = coordinatorFor(bot, username)
       if (activeCoordinator && activeCoordinator !== coordinator) {
         activeCoordinator.disconnect(username)
       }
@@ -148,6 +165,7 @@ function makeBot (username) {
         { food, ore, lighting, threatMonitor, droppedItems }
       )
       playerInteractor = new PlayerInteractor(bot, logger, config.playerInteraction, inventory)
+      playerInteractors.add(playerInteractor)
       chatContext.machine = controller
       chatContext.inventory = inventory
       if (!chatHandlerAttached) {
@@ -163,6 +181,7 @@ function makeBot (username) {
       logger?.stop()
       safety?.stop()
       playerInteractor?.stop()
+      if (playerInteractor) playerInteractors.delete(playerInteractor)
       if (respawnTimer) clearTimeout(respawnTimer)
       respawnTimer = setTimeout(() => {
         respawnTimer = null
@@ -189,6 +208,7 @@ function makeBot (username) {
       logger?.stop()
       safety?.stop()
       playerInteractor?.stop()
+      if (playerInteractor) playerInteractors.delete(playerInteractor)
       activeCoordinator?.disconnect(username)
       activeCoordinator = null
       if (reconnectTimer) return
@@ -211,7 +231,21 @@ function attachChat (bot, getContext, shouldReply) {
     const { machine, inventory } = getContext()
     if (!machine || !inventory) return
     const command = message.trim()
-    if (command === '!start') {
+    if (/^!config(?:\s|$)/i.test(command)) {
+      if (isDuplicateConfigMessage(username, command)) return
+      try {
+        const responses = executeConfigCommand(command, config)
+        if (command.toLowerCase().startsWith('!config set playerinteraction.enabled ')) {
+          for (const interactor of playerInteractors) {
+            interactor.setEnabled(config.playerInteraction.enabled)
+          }
+        }
+        for (const response of responses) bot.chat(response)
+      } catch (error) {
+        console.error(`[${bot.username}] Config chat command failed: ${error.message}`)
+        bot.chat(`Config error: ${error.message}`)
+      }
+    } else if (command === '!start') {
       machine.start()
       if (shouldReply) bot.chat('Gathering started.')
     } else if (command === '!stop') {
