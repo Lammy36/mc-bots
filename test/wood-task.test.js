@@ -38,6 +38,23 @@ test('reports no work and skips replanting when every tree log is unreachable', 
   assert.equal(searches, 1)
 })
 
+test('does not target plant stems as wood', () => {
+  const position = new Vec3(1, 1, 1)
+  const block = { position, name: 'big_dripleaf_stem', type: 1, diggable: true }
+  const bot = {
+    username: 'bot',
+    entity: { position: new Vec3(0, 0, 0) },
+    findBlocks: ({ matching }) => matching(block) ? [position] : [],
+    blockAt: () => block
+  }
+  const task = new WoodTask(bot, {}, {}, {
+    scanDistance: 48,
+    maxTargets: 256
+  }, {})
+
+  assert.deepEqual(task.findLogPositions(), [])
+})
+
 test('limits sapling planting to the configured per-tree quantity', async () => {
   const supportPositions = [new Vec3(0, 0, 0), new Vec3(1, 0, 0), new Vec3(2, 0, 0)]
   const bot = {

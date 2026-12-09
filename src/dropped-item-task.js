@@ -1,8 +1,9 @@
 const { goals: { GoalFollow } } = require('mineflayer-pathfinder')
 const { FOOD_ITEMS } = require('./food-items')
+const { isWoodName } = require('./wood-items')
 const { inventorySnapshot, recordInventoryDelta } = require('./contracts')
 
-const USEFUL_ITEMS = /(?:_log|_stem|_hyphae|_wood|_planks|_sapling|_ore|_pickaxe|_axe|_sword|_shovel|_ingot|_raw|_torch|cobblestone|coal|charcoal|stick)/
+const USEFUL_ITEMS = /(?:_planks|_sapling|_ore|_pickaxe|_axe|_sword|_shovel|_ingot|_raw|_torch|cobblestone|coal|charcoal|stick)/
 const EXTRA_USEFUL_ITEMS = new Set([
   'diamond', 'emerald', 'lapis_lazuli', 'quartz', 'redstone',
   'raw_copper', 'raw_gold', 'raw_iron', 'ancient_debris',
@@ -26,7 +27,8 @@ class DroppedItemTask {
           this.coordinator.withinArea(entity.position, this.bot.username))))
       .map(entity => ({ entity, item: entity.getDroppedItem?.() }))
       .filter(entry => entry.item &&
-        (USEFUL_ITEMS.test(entry.item.name) || EXTRA_USEFUL_ITEMS.has(entry.item.name) ||
+        (isWoodName(entry.item.name) || USEFUL_ITEMS.test(entry.item.name) ||
+          EXTRA_USEFUL_ITEMS.has(entry.item.name) ||
           FOOD_ITEMS.has(entry.item.name)))
       .sort((a, b) =>
         a.entity.position.distanceTo(this.bot.entity.position) -

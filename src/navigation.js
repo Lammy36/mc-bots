@@ -9,10 +9,15 @@ async function withSpecialNavigation (bot, operation) {
 }
 
 function createSectorExclusion (bot, coordinator, username) {
-  return block => bot.navigationMode === 'special' ||
-    (coordinator.withinBoundary(block.position) && coordinator.withinArea(block.position, username))
-    ? 0
-    : 100
+  return block => {
+    if (bot.navigationMode === 'special') return 0
+    const position = block?.position
+    if (!Number.isFinite(position?.x) || !Number.isFinite(position?.z)) return 100
+    return coordinator.withinBoundary(position) &&
+      coordinator.withinArea(position, username)
+      ? 0
+      : 100
+  }
 }
 
 module.exports = { withSpecialNavigation, createSectorExclusion }

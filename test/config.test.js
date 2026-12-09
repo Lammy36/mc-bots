@@ -20,7 +20,7 @@ test('adds new settings while preserving legacy config overrides', () => {
     initialMs: 3000,
     maximumMs: 6000,
     jitterMs: 1000,
-    staggerMs: 500,
+    staggerMs: 5000,
     probeTimeoutMs: 2000,
     probeCooldownMs: 5000,
     unavailableCooldownMs: 5000,

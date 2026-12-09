@@ -28,7 +28,7 @@ Existing configuration keys remain supported. Defaults are applied to new settin
 | `contracts` | `{}` | Resource item-name-to-quantity targets, for example `{ "oak_log": 64, "raw_iron": 16 }`. A target of `0` disables that contract. |
 | `coordination.claimMs` | `120000` | Duration for a bot's unrenewed local target claim. |
 | `memoryFile` | `.mc-bots-memory.json` | Base path for persistent JSON memory; separate files are derived for each server/world, protocol version, dimension, and bot username. |
-| `worldId` | `null` | Optional stable world identifier. Defaults to `host:port`; set this when a server replaces its world at the same address. |
+| `worldId` | `null` | Optional stable world identifier. Defaults to `host:port`; set this when a server replaces its world at the same address, especially if the new spawn is within the old exploration boundary. A spawn outside the saved boundary automatically re-anchors and clears world-specific memory. |
 | `food.reserve`, `food.scanDistance` | `8`, `24` | Food reserve goal and food search reach. Food gathering targets dropped food, mature crops, melons, sweet berry bushes, and berry-bearing cave vines. |
 | `lighting.enabled`, `lighting.lightThreshold`, `lighting.torchReserve` | `true`, `7`, `8` | Whether to illuminate dark tunnels, the light threshold, and the torch supply goal. Torches require coal/charcoal and sticks (crafted as needed). |
 | `supplyChest` | `null` | Chest/barrel coordinate from which bots restock food, torches, saplings, building blocks, pickaxes, axes, and swords. |
@@ -39,7 +39,7 @@ Existing configuration keys remain supported. Defaults are applied to new settin
 | `homeRecallRetryMs`, `supplyRetryMs`, `chestRetryMs`, `survivalRetryMs` | `30000`, `30000`, `30000`, `5000` | Retry delays/backoff for unreachable home, unavailable supply/deposit chests, and emergency food search. |
 | `followTimeoutMs` | `120000` | How long one-shot `!come` waits for the owner entity to become visible. Continuous `!follow` has no timeout. |
 | `reconnect.initialMs`, `reconnect.maximumMs` | `3000`, `6000` | Shared per-server reconnect backoff bounds. The configured maximum must stay below `10000` ms. |
-| `reconnect.jitterMs`, `reconnect.staggerMs` | `1000`, `500` | Random delay added to retries (bounded by the maximum) and minimum interval between bot connection attempts. |
+| `reconnect.jitterMs`, `reconnect.staggerMs` | `1000`, `5000` | Random delay added to retries (bounded by the maximum) and minimum interval between bot connection attempts. |
 | `reconnect.probeTimeoutMs`, `reconnect.probeCooldownMs` | `2000`, `5000` | Timeout and cache interval for the Minecraft status protocol check; a TCP connection alone does not count as server readiness. |
 | `reconnect.unavailableCooldownMs`, `reconnect.throttleCooldownMs` | `5000`, `30000` | Shared cooldown after unavailable/startup responses or an explicit server throttle response. The throttle cooldown is intentionally longer and must not be bypassed. |
 | `treeRegeneration.plantPerTree` | `1` | Maximum saplings planted at each harvested tree site. |

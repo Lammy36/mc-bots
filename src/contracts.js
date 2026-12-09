@@ -1,4 +1,5 @@
 const { FOOD_ITEMS } = require('./food-items')
+const { isWoodName } = require('./wood-items')
 
 const ORE_BLOCK_OUTPUTS = {
   coal_ore: 'coal',
@@ -51,7 +52,7 @@ function resolveContract (name, configuredOres = Object.keys(ORE_BLOCK_OUTPUTS))
     .map(([block]) => block)
   if (oreBlocks.length) return { name, kind: 'ore', output, blocks: oreBlocks }
   if (name.endsWith('_ingot')) return null
-  if (/(?:_log|_stem|_hyphae|_wood)$/.test(name)) {
+  if (isWoodName(name)) {
     return { name, kind: 'wood', output: name }
   }
   if (FOOD_ITEMS.has(name) || [

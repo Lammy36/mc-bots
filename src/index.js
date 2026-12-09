@@ -108,6 +108,7 @@ function connectBot (username) {
   let respawnTimer = null
   let ended = false
   let lastKickReason = null
+  let lastConnectionError = null
   let chatListener = null
   const bot = mineflayer.createBot({
     host: config.host,
@@ -160,19 +161,20 @@ function connectBot (username) {
     console.error(`[${username}] Kicked: ${componentText(reason)}`)
   }
   const onError = error => {
-    const closedSocketError = ['EPIPE', 'ECONNRESET'].includes(error.code) &&
-      (ended || bot._client?.ended || bot._client?.socket?.destroyed)
-    if (!closedSocketError) console.error(`[${username}] Connection error: ${error.message}`)
+    if (ended || bot._client?.ended) return
+    lastConnectionError = error
+    console.error(`[${username}] Connection error: ${error.message}`)
   }
   const onEnd = reason => {
     if (ended) return
     ended = true
     spawnSequence++
-    console.warn(`[${username}] Disconnected: ${componentText(reason || 'connection ended')}`)
+    const disconnectReason = lastKickReason || reason || lastConnectionError
+    console.warn(`[${username}] Disconnected: ${componentText(disconnectReason || 'connection ended')}`)
     cleanupConnection().catch(error => {
       console.error(`[${username}] Connection cleanup failed: ${error.message}`)
     }).finally(() => {
-      connectionManager.disconnected(username, bot, lastKickReason || reason)
+      connectionManager.disconnected(username, bot, disconnectReason)
     })
   }
   bot.on('login', onLogin)
@@ -228,7 +230,9 @@ function connectBot (username) {
     }
     controller.start()
     connectionManager.loggedIn(username, bot)
-    console.log(`[${username}] Spawned; gathering controller running`)
+    const position = bot.entity.position.floored()
+    console.log(`[${username}] Spawned at ${position}; work origin ` +
+      `(${coordinator.origin.x}, ${coordinator.origin.y}, ${coordinator.origin.z}); gathering controller running`)
   }
 
   async function cleanupConnection () {

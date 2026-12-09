@@ -98,6 +98,22 @@ test('serializes initial connections and simultaneous reconnects; ignores stale 
   assert.notEqual(attempts[2].bot, one)
 })
 
+test('keeps the initial connection timer referenced so Node stays alive', () => {
+  let unrefCalls = 0
+  const timer = { unref: () => { unrefCalls++ } }
+  const manager = new ConnectionManager(mergeDefaults({}).reconnect, {
+    connect: async () => null,
+    probe: async () => true,
+    setTimeout: () => timer,
+    clearTimeout: () => {},
+    log: { info () {}, warn () {}, error () {} }
+  })
+
+  manager.register('one')
+  assert.equal(unrefCalls, 0)
+  manager.stop()
+})
+
 test('waits for Minecraft status availability and reconnects after recovery', async () => {
   const clock = new FakeClock()
   let probes = 0

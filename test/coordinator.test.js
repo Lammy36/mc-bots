@@ -32,6 +32,85 @@ test('coordinates bounded sectors, exclusive claims, and disconnect release', t 
   assert.equal(coordinator.claim(target, 'south'), true)
 })
 
+test('rejects invalid positions for boundary and sector checks', () => {
+  const coordinator = new Coordinator(['bot'], {
+    explorationRadius: 100,
+    coordination: { claimMs: 10000 }
+  }, { data: { origin: null, failed: [], explored: [] }, save () {} })
+
+  assert.equal(coordinator.withinBoundary(null), false)
+  assert.equal(coordinator.withinBoundary({}), false)
+  assert.equal(coordinator.withinArea(null, 'bot'), false)
+  assert.equal(coordinator.withinArea({ x: 1, z: NaN }, 'bot'), false)
+})
+
+test('makes failed work positions eligible again after the retry backoff', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-bots-failure-retry-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const coordinator = new Coordinator(['bot'], {
+    explorationRadius: 100,
+    coordination: { claimMs: 10000 }
+  }, new MemoryStore(path.join(dir, 'memory.json')))
+  const target = new Vec3(1, 2, 3)
+  const originalNow = Date.now
+  let now = 1000000
+  Date.now = () => now
+  try {
+    coordinator.recordFailure(target)
+    assert.equal(coordinator.isFailed(target), true)
+
+    now += 2 * 60 * 1000
+    assert.equal(coordinator.isFailed(target), false)
+  } finally {
+    Date.now = originalNow
+  }
+})
+
+test('reanchors and clears world-specific work memory when spawn is outside the old boundary', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-bots-reanchor-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const memory = new MemoryStore(path.join(dir, 'memory.json'))
+  memory.data.origin = [0, 64, 0]
+  memory.markExplored(new Vec3(1, 64, 1))
+  memory.markFailed(new Vec3(2, 64, 2))
+  memory.discover('oak_log', new Vec3(3, 64, 3))
+  memory.seedContractBaseline('bot', [{ name: 'oak_log', count: 4 }])
+  memory.recordCollection('oak_log', 3)
+  const coordinator = new Coordinator(['bot'], {
+    explorationRadius: 100,
+    coordination: { claimMs: 10000 }
+  }, memory)
+
+  coordinator.register('bot', new Vec3(1000, 70, 1000))
+
+  assert.deepEqual(coordinator.origin, { x: 1000, y: 70, z: 1000 })
+  assert.deepEqual(memory.data.explored, [])
+  assert.deepEqual(memory.data.failed, [])
+  assert.deepEqual(memory.data.discoveries, [])
+  assert.deepEqual(memory.data.contractProgress, {})
+  assert.deepEqual(memory.data.contractBaselines, {})
+  assert.equal(coordinator.exploredPositions.size, 0)
+  assert.equal(coordinator.failedAt.size, 0)
+  assert.equal(new MemoryStore(memory.file).data.origin.join(','), '1000,70,1000')
+})
+
+test('preserves the saved origin and progress when spawn remains inside its boundary', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-bots-stable-origin-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const memory = new MemoryStore(path.join(dir, 'memory.json'))
+  memory.data.origin = [0, 64, 0]
+  memory.recordCollection('oak_log', 3)
+  const coordinator = new Coordinator(['bot'], {
+    explorationRadius: 100,
+    coordination: { claimMs: 10000 }
+  }, memory)
+
+  coordinator.register('bot', new Vec3(10, 64, 10))
+
+  assert.deepEqual(coordinator.origin, { x: 0, y: 64, z: 0 })
+  assert.equal(memory.data.contractProgress.oak_log, 3)
+})
+
 test('isolates persistent memory by world and dimension scope', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-bots-scope-'))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))

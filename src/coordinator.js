@@ -1,6 +1,7 @@
 const { Vec3 } = require('vec3')
 
 const MAX_RECORDS = 10000
+const FAILED_POSITION_MS = 2 * 60 * 1000
 
 function coordinatorScope (config, bot, username) {
   const world = config.worldId || `${config.host}:${config.port}`
@@ -24,9 +25,23 @@ class Coordinator {
 
   register (username, position) {
     this.connected.add(username)
-    if (!this.origin) {
+    if (!Number.isFinite(position?.x) || !Number.isFinite(position?.y) ||
+        !Number.isFinite(position?.z)) {
+      throw new TypeError('Coordinator requires a finite spawn position')
+    }
+    const reanchoring = Boolean(this.origin && !this.withinBoundary(position))
+    if (!this.origin || reanchoring) {
       this.origin = { x: position.x, y: position.y, z: position.z }
       this.memory.data.origin = [position.x, position.y, position.z]
+      if (reanchoring) {
+        this.memory.data.explored = []
+        this.memory.data.failed = []
+        this.memory.data.discoveries = []
+        this.memory.data.contractProgress = {}
+        this.memory.data.contractBaselines = {}
+        this.failedAt.clear()
+        this.exploredPositions.clear()
+      }
       this.memory.save()
     }
   }
@@ -67,6 +82,7 @@ class Coordinator {
   }
 
   withinBoundary (position) {
+    if (!Number.isFinite(position?.x) || !Number.isFinite(position?.z)) return false
     if (!this.origin) return true
     return Math.hypot(position.x - this.origin.x, position.z - this.origin.z) <=
       this.config.explorationRadius
@@ -76,7 +92,7 @@ class Coordinator {
     const key = position.toString()
     const at = this.failedAt.get(key)
     if (!at) return false
-    if (Date.now() - at >= 30 * 60 * 1000) {
+    if (Date.now() - at >= FAILED_POSITION_MS) {
       this.failedAt.delete(key)
       return false
     }
@@ -88,6 +104,7 @@ class Coordinator {
   }
 
   withinArea (position, username) {
+    if (!Number.isFinite(position?.x) || !Number.isFinite(position?.z)) return false
     if (!this.origin) return true
     const active = this.usernames.filter(name => this.connected.has(name))
     const group = active.length ? active : this.usernames

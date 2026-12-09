@@ -1,6 +1,6 @@
 const { AsyncLocalStorage } = require('node:async_hooks')
 const { FOOD_ITEMS: FOOD } = require('./food-items')
-const LOG = /_(?:log|stem|hyphae|wood)$/
+const { isWoodName, woodType } = require('./wood-items')
 const { Vec3 } = require('vec3')
 const { goals: { GoalNear } } = require('mineflayer-pathfinder')
 const { withSpecialNavigation } = require('./navigation')
@@ -53,7 +53,7 @@ class InventoryManager {
   }
 
   logCount () {
-    return this.count(item => LOG.test(item.name))
+    return this.count(item => isWoodName(item.name))
   }
 
   cobbleCount () {
@@ -217,15 +217,13 @@ class InventoryManager {
     while (this.count(item => item.name.endsWith('_planks')) < minimum) {
       const before = this.count(item => item.name.endsWith('_planks'))
       const inputs = [...new Set(this.items()
-        .filter(item => LOG.test(item.name))
+        .filter(item => isWoodName(item.name))
         .map(item => item.name))]
       if (!inputs.length) return false
 
       let crafted = false
       for (const input of inputs) {
-        const wood = input
-          .replace(/^stripped_/, '')
-          .replace(/_(?:log|stem|hyphae|wood)$/, '')
+        const wood = woodType(input)
         if (await this.craftOnce(`${wood}_planks`)) {
           crafted = true
           break
@@ -440,7 +438,7 @@ class InventoryManager {
     if (['dirt', 'cobblestone', 'netherrack'].includes(item.name)) {
       return Math.min(item.count, buildingReserve)
     }
-    if (LOG.test(item.name) || item.name.endsWith('_planks') || item.name === 'stick') return 0
+    if (isWoodName(item.name) || item.name.endsWith('_planks') || item.name === 'stick') return 0
     if (item.name.includes('pickaxe') || item.name.endsWith('_axe') ||
         item.name.endsWith('_shovel') || item.name.endsWith('_sword') ||
         item.name === 'crafting_table') return item.count

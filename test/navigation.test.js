@@ -18,3 +18,16 @@ test('special travel bypasses gathering sectors and restores mode after failure'
   }), /test failure/)
   assert.equal(bot.navigationMode, 'gather')
 })
+
+test('excludes missing pathfinder block positions without throwing', () => {
+  const bot = { navigationMode: 'gather' }
+  const exclusion = createSectorExclusion(bot, {
+    withinBoundary: position => Boolean(position),
+    withinArea: position => Boolean(position)
+  }, 'bot')
+
+  assert.equal(exclusion(null), 100)
+  assert.equal(exclusion({}), 100)
+  assert.equal(exclusion({ position: null }), 100)
+  assert.equal(exclusion({ position: {} }), 100)
+})

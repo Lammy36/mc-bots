@@ -2,8 +2,8 @@ const { goals: { GoalNear } } = require('mineflayer-pathfinder')
 const { Vec3 } = require('vec3')
 const { collectSafeBlock } = require('./collect-safe')
 const { captureTaskVersion, isTaskCancelled } = require('./task-cancellation')
+const { isWoodName } = require('./wood-items')
 
-const LOG_NAME = /_(?:log|stem|hyphae|wood)$/
 const ADJACENT = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
 
 class WoodTask {
@@ -22,12 +22,12 @@ class WoodTask {
   findLogPositions () {
     const scanned = this.bot.findBlocks({
       point: this.bot.entity.position,
-      matching: block => LOG_NAME.test(block.name) &&
+      matching: block => isWoodName(block.name) &&
         (!this.contractName || block.name === this.contractName),
       maxDistance: this.config.scanDistance,
       count: this.config.maxTargets
     })
-    const knownLogs = this.coordinator?.knownResources().filter(name => LOG_NAME.test(name)) || []
+    const knownLogs = this.coordinator?.knownResources().filter(isWoodName) || []
     const positions = [...scanned, ...(this.coordinator?.knownPositions(knownLogs) || [])]
     const unique = [...new Map(positions.map(position => [position.toString(), position])).values()]
     let discovered = false
@@ -39,7 +39,7 @@ class WoodTask {
     if (discovered) this.coordinator.flush()
     return unique.filter(position => {
       const block = this.bot.blockAt(position)
-      return block && LOG_NAME.test(block.name) &&
+      return block && isWoodName(block.name) &&
         (!this.contractName || block.name === this.contractName) &&
         (!this.coordinator || (this.coordinator.withinBoundary(position) &&
           this.coordinator.withinArea(position, this.bot.username) &&

@@ -7,13 +7,24 @@ test('counts nether hyphae as wood for crafting and task selection', () => {
     inventory: {
       items: () => [
         { name: 'crimson_hyphae', count: 2 },
-        { name: 'warped_stem', count: 1 }
+        { name: 'warped_stem', count: 1 },
+        { name: 'big_dripleaf_stem', count: 10 }
       ]
     }
   }
   const inventory = new InventoryManager(bot, {}, {})
 
   assert.equal(inventory.logCount(), 3)
+})
+
+test('does not craft planks from plant stems', async () => {
+  const inventory = new InventoryManager({
+    inventory: { items: () => [{ name: 'big_dripleaf_stem', count: 2 }] }
+  }, {}, { error: assert.fail })
+  inventory.craftOnce = async () => assert.fail('plant stems are not wood')
+
+  assert.equal(await inventory.makePlanks(1), false)
+  assert.equal(inventory.logCount(), 0)
 })
 
 test('converts stripped logs and wood variants to their base plank type', async () => {

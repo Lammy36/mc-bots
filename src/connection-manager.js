@@ -136,7 +136,6 @@ class ConnectionManager {
         this.arm()
       })
     }, Math.max(0, dueAt - this.now()))
-    this.timer.unref?.()
   }
 
   async pump () {

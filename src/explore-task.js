@@ -1,6 +1,6 @@
 const { Vec3 } = require('vec3')
-const { goals: { GoalNear } } = require('mineflayer-pathfinder')
-const { captureTaskVersion, isTaskCancelled } = require('./task-cancellation')
+const { goals: { GoalNear, GoalXZ } } = require('mineflayer-pathfinder')
+const { captureTaskVersion } = require('./task-cancellation')
 
 const MAX_VISITED_POSITIONS = 4096
 const MAX_FAILED_WAYPOINTS = 4096
@@ -62,7 +62,7 @@ class ExploreTask {
     }
 
     const heading = Math.random() * Math.PI * 2
-    for (const distance of [24, 40]) {
+    for (const distance of [8, 16, 24, 40]) {
       for (let spoke = 0; spoke < 8; spoke++) {
         const angle = heading + spoke * Math.PI / 4
         const x = Math.floor(current.x + Math.cos(angle) * distance)
@@ -82,7 +82,48 @@ class ExploreTask {
 
     const options = (candidates.length ? candidates : revisits)
       .sort((a, b) => a.distanceTo(current) - b.distanceTo(current))
-    if (!options.length) return false
+    if (!options.length) {
+      const fallbacks = []
+      for (const distance of [8, 16, 24, 40]) {
+        for (let spoke = 0; spoke < 8; spoke++) {
+          const angle = heading + spoke * Math.PI / 4
+          const x = Math.floor(current.x + Math.cos(angle) * distance)
+          const z = Math.floor(current.z + Math.sin(angle) * distance)
+          const fallback = new Vec3(x, current.y, z)
+          if (Math.hypot(x - this.center.x, z - this.center.z) > this.config.explorationRadius ||
+              (this.coordinator &&
+               (!this.coordinator.withinArea(fallback, this.username) ||
+                !this.coordinator.withinBoundary(fallback))) ||
+              this.failedWaypoints.has(fallback.toString())) continue
+          fallbacks.push(fallback)
+        }
+      }
+      let lastError
+      for (const fallback of fallbacks.sort((a, b) => a.distanceTo(current) - b.distanceTo(current))
+        .slice(0, WAYPOINT_ATTEMPTS)) {
+        try {
+          await this.bot.pathfinder.goto(new GoalXZ(fallback.x, fallback.z))
+          if (!this.bot.entity || this.bot.health === 0) return false
+          const reached = this.bot.entity.position.floored()
+          if (reached.x !== fallback.x || reached.z !== fallback.z) {
+            throw new Error(`Pathfinder did not reach exploration waypoint ${fallback}`)
+          }
+          this.markVisited(reached)
+          this.coordinator?.recordExplored(reached)
+          return true
+        } catch (error) {
+          if (taskVersion !== captureTaskVersion(this.bot) ||
+              !this.bot.entity || this.bot.health === 0) return false
+          this.failedWaypoints.set(fallback.toString(), Date.now() + FAILED_WAYPOINT_MS)
+          while (this.failedWaypoints.size > MAX_FAILED_WAYPOINTS) {
+            this.failedWaypoints.delete(this.failedWaypoints.keys().next().value)
+          }
+          lastError = error
+        }
+      }
+      if (lastError) this.logger.error(lastError, 'explore waypoint')
+      return false
+    }
 
     let lastError
     for (const destination of options.slice(0, WAYPOINT_ATTEMPTS)) {
@@ -93,11 +134,17 @@ class ExploreTask {
           destination.z,
           1
         ))
-        this.markVisited(destination)
-        this.coordinator?.recordExplored(destination)
+        if (!this.bot.entity || this.bot.health === 0) return false
+        const reached = this.bot.entity.position.floored()
+        if (reached.distanceTo(destination) > 1) {
+          throw new Error(`Pathfinder did not reach exploration waypoint ${destination}`)
+        }
+        this.markVisited(reached)
+        this.coordinator?.recordExplored(reached)
         return true
       } catch (error) {
-        if (isTaskCancelled(this.bot, taskVersion, error)) return false
+        if (taskVersion !== captureTaskVersion(this.bot) ||
+            !this.bot.entity || this.bot.health === 0) return false
         this.failedWaypoints.set(destination.toString(), Date.now() + FAILED_WAYPOINT_MS)
         while (this.failedWaypoints.size > MAX_FAILED_WAYPOINTS) {
           this.failedWaypoints.delete(this.failedWaypoints.keys().next().value)
