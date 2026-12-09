@@ -38,6 +38,10 @@ Existing configuration keys remain supported. Defaults are applied to new settin
 | `homeRecallHealth`, `homeRecallFood` | `4`, `2` | Recall thresholds; low food triggers recall when the bot has no food items. |
 | `homeRecallRetryMs`, `supplyRetryMs`, `chestRetryMs`, `survivalRetryMs` | `30000`, `30000`, `30000`, `5000` | Retry delays/backoff for unreachable home, unavailable supply/deposit chests, and emergency food search. |
 | `followTimeoutMs` | `120000` | How long one-shot `!come` waits for the owner entity to become visible. Continuous `!follow` has no timeout. |
+| `reconnect.initialMs`, `reconnect.maximumMs` | `3000`, `6000` | Shared per-server reconnect backoff bounds. The configured maximum must stay below `10000` ms. |
+| `reconnect.jitterMs`, `reconnect.staggerMs` | `1000`, `500` | Random delay added to retries (bounded by the maximum) and minimum interval between bot connection attempts. |
+| `reconnect.probeTimeoutMs`, `reconnect.probeCooldownMs` | `2000`, `5000` | Timeout and cache interval for the Minecraft status protocol check; a TCP connection alone does not count as server readiness. |
+| `reconnect.unavailableCooldownMs`, `reconnect.throttleCooldownMs` | `5000`, `30000` | Shared cooldown after unavailable/startup responses or an explicit server throttle response. The throttle cooldown is intentionally longer and must not be bypassed. |
 | `treeRegeneration.plantPerTree` | `1` | Maximum saplings planted at each harvested tree site. |
 | `pathfinding.breakableBlocks` | Natural leaves, foliage, flowers, snow, and similar plants | Allowlist of blocks pathfinder may dig through. Other block types remain protected from route digging. |
 | `pathfinding.tickTimeoutMs` | `25` | Maximum path-search CPU time per server tick (valid range `1`-`50` ms); a lower cap keeps the event loop responsive at the cost of spreading searches over more ticks. |

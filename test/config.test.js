@@ -16,7 +16,16 @@ test('adds new settings while preserving legacy config overrides', () => {
   assert.deepEqual(config.reserve, { food: 3, buildingBlocks: 5, saplings: 4 })
   assert.equal(config.playerInteraction.enabled, false)
   assert.deepEqual(config.contracts, {})
-  assert.deepEqual(config.reconnect, { initialMs: 3000, maximumMs: 60000 })
+  assert.deepEqual(config.reconnect, {
+    initialMs: 3000,
+    maximumMs: 6000,
+    jitterMs: 1000,
+    staggerMs: 500,
+    probeTimeoutMs: 2000,
+    probeCooldownMs: 5000,
+    unavailableCooldownMs: 5000,
+    throttleCooldownMs: 30000
+  })
   assert.equal(config.followTimeoutMs, 120000)
   assert.equal(config.explorationIntervalMs, 120000)
   assert.equal(config.treeRegeneration.plantPerTree, 1)

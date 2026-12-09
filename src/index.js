@@ -23,11 +23,27 @@ const { scopedMemoryFile } = require('./memory-store')
 const { createSectorExclusion } = require('./navigation')
 const { resolveContract } = require('./contracts')
 const { executeConfigCommand } = require('./config-chat')
+const minecraftProtocol = require('minecraft-protocol')
+const {
+  ConnectionManager,
+  cleanupBotConnection,
+  componentText
+} = require('./connection-manager')
 
 const config = loadConfig()
 const coordinators = new Map()
 const playerInteractors = new Set()
 const handledConfigMessages = new Map()
+const connectionManager = new ConnectionManager(config.reconnect, {
+  connect: connectBot,
+  probe: () => minecraftProtocol.ping({
+    host: config.host,
+    port: config.port,
+    version: config.version || undefined,
+    closeTimeout: config.reconnect.probeTimeoutMs,
+    noPongTimeout: config.reconnect.probeTimeoutMs
+  })
+})
 
 function isDuplicateConfigMessage (username, message) {
   const now = Date.now()
@@ -88,145 +104,166 @@ function configureMovements (bot, coordinator, username) {
   bot.pathfinder.setMovements(movements)
 }
 
-function makeBot (username) {
-  let reconnectDelay = config.reconnect.initialMs
-  let reconnectTimer = null
-  let generation = 0
+function connectBot (username) {
+  let respawnTimer = null
+  let ended = false
+  let lastKickReason = null
+  let chatListener = null
+  const bot = mineflayer.createBot({
+    host: config.host,
+    port: config.port,
+    username,
+    auth: config.auth || 'offline',
+    version: config.version || undefined
+  })
 
-  function connect () {
-    const currentGeneration = ++generation
-    let respawnTimer = null
-    let ended = false
-    const bot = mineflayer.createBot({
-      host: config.host,
-      port: config.port,
-      username,
-      auth: config.auth || 'offline',
-      version: config.version || undefined
-    })
+  bot.loadPlugin(pathfinder)
+  bot.loadPlugin(toolPlugin)
 
-    bot.loadPlugin(pathfinder)
-    bot.loadPlugin(toolPlugin)
-
-    let controller
-    let inventory
-    let safety
-    let logger
-    let playerInteractor
-    let activeCoordinator
-    let spawnSequence = 0
-    const chatContext = {}
-    let chatHandlerAttached = false
-    bot.on('login', () => {
-      console.log(`[${username}] Connected to ${config.host}:${config.port}`)
-    })
-    bot.on('spawn', () => {
-      initializeSpawn().catch(error => {
-        console.error(`[${username}] Spawn initialization failed: ${error.message}`)
-      })
-    })
-
-    async function initializeSpawn () {
-      const thisSpawn = ++spawnSequence
-      reconnectDelay = config.reconnect.initialMs
-      if (respawnTimer) {
-        clearTimeout(respawnTimer)
-        respawnTimer = null
-      }
-      if (controller) await controller.stopAndWait()
-      if (thisSpawn !== spawnSequence || ended || bot.health === 0) return
-      logger?.stop()
-      safety?.stop()
-      playerInteractor?.stop()
-      if (playerInteractor) playerInteractors.delete(playerInteractor)
-      bot.data = minecraftData(bot.version)
-      const coordinator = coordinatorFor(bot, username)
-      if (activeCoordinator && activeCoordinator !== coordinator) {
-        activeCoordinator.disconnect(username)
-      }
-      activeCoordinator = coordinator
-      coordinator.register(username, bot.entity.position.floored())
-      configureMovements(bot, coordinator, username)
-      logger = new Logger(bot)
-      safety = new Safety(bot, config, logger, coordinator)
-      inventory = new InventoryManager(bot, config, logger, coordinator)
-      coordinator.seedContractBaseline(username, inventory.items())
-      const lighting = new LightingTask(bot, inventory, logger, config)
-      const wood = new WoodTask(bot, safety, logger, config, inventory, coordinator)
-      const stone = new StoneTask(bot, safety, logger, config, inventory, coordinator, username, lighting)
-      const explore = new ExploreTask(bot, config, logger, coordinator, username)
-      const food = new FoodTask(bot, safety, inventory, logger, config, coordinator)
-      const ore = new OreTask(bot, safety, inventory, logger, config, coordinator)
-      const droppedItems = new DroppedItemTask(bot, inventory, logger, coordinator)
-      const mobDefense = new MobDefense(bot, inventory, logger)
-      const threatMonitor = new ThreatMonitor(bot, config)
-      controller = new StateMachine(
-        bot, config, logger, safety, inventory, wood, stone, explore, mobDefense,
-        { food, ore, lighting, threatMonitor, droppedItems }
-      )
-      playerInteractor = new PlayerInteractor(bot, logger, config.playerInteraction, inventory)
-      playerInteractors.add(playerInteractor)
-      chatContext.machine = controller
-      chatContext.inventory = inventory
-      if (!chatHandlerAttached) {
-        attachChat(bot, () => chatContext, username === config.usernames[0])
-        chatHandlerAttached = true
-      }
-      controller.start()
-      console.log(`[${username}] Spawned; gathering controller running`)
-    }
-    bot.on('death', () => {
-      console.warn(`[${username}] Died; waiting for respawn`)
-      if (controller) controller.stop()
-      logger?.stop()
-      safety?.stop()
-      playerInteractor?.stop()
-      if (playerInteractor) playerInteractors.delete(playerInteractor)
-      if (respawnTimer) clearTimeout(respawnTimer)
-      respawnTimer = setTimeout(() => {
-        respawnTimer = null
-        if (currentGeneration === generation && bot.health === 0) {
-          try {
-            bot.respawn()
-          } catch (error) {
-            console.error(`[${username}] Respawn request failed: ${error.message}`)
-          }
-        }
-      }, 1000)
-    })
-    bot.on('kicked', reason => console.error(`[${username}] Kicked: ${String(reason)}`))
-    bot.on('error', error => console.error(`[${username}] Connection error: ${error.message}`))
-    bot.on('end', reason => {
-      ended = true
-      spawnSequence++
-      console.warn(`[${username}] Disconnected: ${String(reason || 'connection ended')}`)
-      if (respawnTimer) {
-        clearTimeout(respawnTimer)
-        respawnTimer = null
-      }
-      controller?.stop()
-      logger?.stop()
-      safety?.stop()
-      playerInteractor?.stop()
-      if (playerInteractor) playerInteractors.delete(playerInteractor)
-      activeCoordinator?.disconnect(username)
-      activeCoordinator = null
-      if (reconnectTimer) return
-      const delay = reconnectDelay
-      reconnectDelay = Math.min(reconnectDelay * 2, config.reconnect.maximumMs)
-      console.log(`[${username}] Reconnecting in ${delay}ms`)
-      reconnectTimer = setTimeout(() => {
-        reconnectTimer = null
-        if (currentGeneration === generation) connect()
-      }, delay)
+  let controller
+  let inventory
+  let safety
+  let logger
+  let playerInteractor
+  let activeCoordinator
+  let spawnSequence = 0
+  const chatContext = {}
+  const onLogin = () => {
+    console.log(`[${username}] Connected to ${config.host}:${config.port}`)
+  }
+  const onSpawn = () => {
+    initializeSpawn().catch(error => {
+      console.error(`[${username}] Spawn initialization failed: ${error.message}`)
     })
   }
+  const onDeath = () => {
+    console.warn(`[${username}] Died; waiting for respawn`)
+    if (controller) controller.stop()
+    logger?.stop()
+    safety?.stop()
+    playerInteractor?.stop()
+    if (playerInteractor) playerInteractors.delete(playerInteractor)
+    if (respawnTimer) clearTimeout(respawnTimer)
+    respawnTimer = setTimeout(() => {
+      respawnTimer = null
+      if (!ended && bot.health === 0) {
+        try {
+          bot.respawn()
+        } catch (error) {
+          console.error(`[${username}] Respawn request failed: ${error.message}`)
+        }
+      }
+    }, 1000)
+  }
+  const onKicked = reason => {
+    lastKickReason = reason
+    console.error(`[${username}] Kicked: ${componentText(reason)}`)
+  }
+  const onError = error => {
+    const closedSocketError = ['EPIPE', 'ECONNRESET'].includes(error.code) &&
+      (ended || bot._client?.ended || bot._client?.socket?.destroyed)
+    if (!closedSocketError) console.error(`[${username}] Connection error: ${error.message}`)
+  }
+  const onEnd = reason => {
+    if (ended) return
+    ended = true
+    spawnSequence++
+    console.warn(`[${username}] Disconnected: ${componentText(reason || 'connection ended')}`)
+    cleanupConnection().catch(error => {
+      console.error(`[${username}] Connection cleanup failed: ${error.message}`)
+    }).finally(() => {
+      connectionManager.disconnected(username, bot, lastKickReason || reason)
+    })
+  }
+  bot.on('login', onLogin)
+  bot.on('spawn', onSpawn)
+  bot.on('death', onDeath)
+  bot.on('kicked', onKicked)
+  bot.on('error', onError)
+  bot.on('end', onEnd)
 
-  connect()
+  async function initializeSpawn () {
+    const thisSpawn = ++spawnSequence
+    if (respawnTimer) {
+      clearTimeout(respawnTimer)
+      respawnTimer = null
+    }
+    if (controller) await controller.stopAndWait()
+    if (thisSpawn !== spawnSequence || ended || bot.health === 0) return
+    logger?.stop()
+    safety?.stop()
+    playerInteractor?.stop()
+    if (playerInteractor) playerInteractors.delete(playerInteractor)
+    bot.data = minecraftData(bot.version)
+    const coordinator = coordinatorFor(bot, username)
+    if (activeCoordinator && activeCoordinator !== coordinator) {
+      activeCoordinator.disconnect(username)
+    }
+    activeCoordinator = coordinator
+    coordinator.register(username, bot.entity.position.floored())
+    configureMovements(bot, coordinator, username)
+    logger = new Logger(bot)
+    safety = new Safety(bot, config, logger, coordinator)
+    inventory = new InventoryManager(bot, config, logger, coordinator)
+    coordinator.seedContractBaseline(username, inventory.items())
+    const lighting = new LightingTask(bot, inventory, logger, config)
+    const wood = new WoodTask(bot, safety, logger, config, inventory, coordinator)
+    const stone = new StoneTask(bot, safety, logger, config, inventory, coordinator, username, lighting)
+    const explore = new ExploreTask(bot, config, logger, coordinator, username)
+    const food = new FoodTask(bot, safety, inventory, logger, config, coordinator)
+    const ore = new OreTask(bot, safety, inventory, logger, config, coordinator)
+    const droppedItems = new DroppedItemTask(bot, inventory, logger, coordinator)
+    const mobDefense = new MobDefense(bot, inventory, logger)
+    const threatMonitor = new ThreatMonitor(bot, config)
+    controller = new StateMachine(
+      bot, config, logger, safety, inventory, wood, stone, explore, mobDefense,
+      { food, ore, lighting, threatMonitor, droppedItems }
+    )
+    playerInteractor = new PlayerInteractor(bot, logger, config.playerInteraction, inventory)
+    playerInteractors.add(playerInteractor)
+    chatContext.machine = controller
+    chatContext.inventory = inventory
+    if (!chatListener) {
+      chatListener = attachChat(bot, () => chatContext, username === config.usernames[0])
+    }
+    controller.start()
+    connectionManager.loggedIn(username, bot)
+    console.log(`[${username}] Spawned; gathering controller running`)
+  }
+
+  async function cleanupConnection () {
+    if (respawnTimer) {
+      clearTimeout(respawnTimer)
+      respawnTimer = null
+    }
+    const errors = await cleanupBotConnection({
+      bot,
+      controller,
+      logger,
+      safety,
+      playerInteractor,
+      chatListener,
+      listeners: [
+        ['login', onLogin],
+        ['spawn', onSpawn],
+        ['death', onDeath],
+        ['kicked', onKicked],
+        ['error', onError],
+        ['end', onEnd]
+      ]
+    })
+    for (const error of errors) {
+      console.warn(`[${username}] Connection cleanup failed: ${error.message}`)
+    }
+    if (playerInteractor) playerInteractors.delete(playerInteractor)
+    activeCoordinator?.disconnect(username)
+    activeCoordinator = null
+  }
+  return bot
 }
 
 function attachChat (bot, getContext, shouldReply) {
-  bot.on('chat', (username, message) => {
+  const chatListener = (username, message) => {
     if (username === bot.username || username.toLowerCase() !== config.owner.toLowerCase()) return
     const { machine, inventory } = getContext()
     if (!machine || !inventory) return
@@ -299,15 +336,9 @@ function attachChat (bot, getContext, shouldReply) {
       config.contracts[name] = quantity
       if (shouldReply) bot.chat(`Contract set: ${name} x${quantity}.`)
     }
-  })
+  }
+  bot.on('chat', chatListener)
+  return chatListener
 }
 
-config.usernames.forEach((username, index) => {
-  setTimeout(() => {
-    try {
-      makeBot(username)
-    } catch (error) {
-      console.error(`[${username}] Unable to start: ${error.stack || error}`)
-    }
-  }, index * 3000)
-})
+config.usernames.forEach(username => connectionManager.register(username))

@@ -50,7 +50,16 @@ const DEFAULTS = {
   homeRecallHealth: 4,
   homeRecallFood: 2,
   worldId: null,
-  reconnect: { initialMs: 3000, maximumMs: 60000 },
+  reconnect: {
+    initialMs: 3000,
+    maximumMs: 6000,
+    jitterMs: 1000,
+    staggerMs: 500,
+    probeTimeoutMs: 2000,
+    probeCooldownMs: 5000,
+    unavailableCooldownMs: 5000,
+    throttleCooldownMs: 30000
+  },
   homeRecallRetryMs: 30000,
   supplyRetryMs: 30000,
   chestRetryMs: 30000,
@@ -178,8 +187,17 @@ function validateConfig (config) {
   }
   if (!Number.isInteger(config.reconnect.initialMs) ||
       !Number.isInteger(config.reconnect.maximumMs) || config.reconnect.initialMs <= 0 ||
-      config.reconnect.maximumMs < config.reconnect.initialMs) {
-    throw new Error('config.json reconnect.initialMs/maximumMs are invalid')
+      config.reconnect.maximumMs < config.reconnect.initialMs ||
+      config.reconnect.maximumMs >= 10000 ||
+      !Number.isInteger(config.reconnect.jitterMs) || config.reconnect.jitterMs < 0 ||
+      !Number.isInteger(config.reconnect.staggerMs) || config.reconnect.staggerMs < 0 ||
+      !Number.isInteger(config.reconnect.probeTimeoutMs) || config.reconnect.probeTimeoutMs <= 0 ||
+      !Number.isInteger(config.reconnect.probeCooldownMs) || config.reconnect.probeCooldownMs <= 0 ||
+      !Number.isInteger(config.reconnect.unavailableCooldownMs) ||
+      config.reconnect.unavailableCooldownMs <= 0 ||
+      !Number.isInteger(config.reconnect.throttleCooldownMs) ||
+      config.reconnect.throttleCooldownMs <= 0) {
+    throw new Error('config.json reconnect settings are invalid (maximumMs must be below 10000)')
   }
   if (!Number.isInteger(config.reserve.food) || config.reserve.food < 0 ||
       !Number.isInteger(config.reserve.buildingBlocks) || config.reserve.buildingBlocks < 0 ||

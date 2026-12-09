@@ -126,7 +126,13 @@
   "stuckSeconds": 8,
   "reconnect": {
     "initialMs": 3000,
-    "maximumMs": 60000
+    "maximumMs": 6000,
+    "jitterMs": 1000,
+    "staggerMs": 500,
+    "probeTimeoutMs": 2000,
+    "probeCooldownMs": 5000,
+    "unavailableCooldownMs": 5000,
+    "throttleCooldownMs": 30000
   },
   "reserve": {
     "food": 8,
